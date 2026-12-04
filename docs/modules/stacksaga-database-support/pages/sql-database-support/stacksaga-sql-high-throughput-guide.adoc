@@ -1,0 +1,283 @@
+:title: High-Throughput & Peak-Load Architecture Guide for SQL Event Stores
+:navtitle: SQL High-Throughput & Load Leveling
+:description: Enterprise architectural guide for scaling StackSaga SQL Event Stores (MySQL, PostgreSQL) under massive write peaks — covering shared R2DBC pool starvation, planned bulkhead pool separation, Kafka Queue-Based Load Leveling for both Init and Resume (fireAndWait + executeAsFuture), and when to choose Cassandra or ScyllaDB.
+:keywords: StackSaga, MySQL, PostgreSQL, R2DBC, high throughput, Queue-Based Load Leveling, fast accepting, Apache Kafka, backpressure, fireAndForget, fireAndWait, executeAsFuture, executeReactive, CompletableFuture, connection pool, bulkhead, Cassandra, ScyllaDB
+:page-priority: 0.8
+
+= High-Throughput & Peak-Load Architecture Guide for SQL Event Stores
+
+[.lead]
+Relational databases (MySQL and PostgreSQL) provide strict ACID guarantees, operational familiarity, and chronological retry ordering for StackSaga Event Stores. However, under giant peak-write bursts (such as flash sales, market opens, or batch ingestion storms), a single SQL primary writer node and a shared R2DBC connection pool impose physical throughput limits.
+
+This guide explains why naively "fast accepting" directly against a SQL Event Store breaks down under heavy load, evaluates **Bulkhead Connection Pool Separation**, and presents the enterprise **Queue-Based Load Leveling (Fast Accepting)** architecture using Apache Kafka for both **Saga Initialization** and **Saga Resumption**.
+
+---
+
+== The Fast-Accepting Paradox on a Shared SQL Pool
+
+In `stacksaga-mysql-reactive-support` and `stacksaga-pg-reactive-support`, all reactive Event Store operations currently share a single R2DBC connection pool (`stacksaga.datasource.r2dbc.pool.*`, default `max-size = 20`).
+
+That single pool serves three distinct workloads concurrently:
+
+1. **Transaction Admission (`init`):** Inserting the initial `es_transaction` row and claiming the transaction idempotency key.
+2. **In-Flight Execution:** Persisting `es_transaction_tryout` step events, `PAUSED` markers, resume updates, and `doRevert()` records.
+3. **Recovery / Retry-Node Streaming:** Batch-scanning and restoring stalled transactions when `stacksaga.coordinator.connector.enabled=true`.
+
+=== Why `fireAndForget()` Alone Fails Under Heavy Write Peaks
+
+Developers often assume that calling `sagaTemplate.init(...).fireAndForget().executeReactive()` inside a REST controller guarantees fast accepting (`HTTP 202 Accepted`). Under heavy write contention, this breaks down for two reasons:
+
+* **Connection Pool Starvation (Head-of-Line Blocking):** Because `init`, in-flight step writes, and recovery queries compete for the same R2DBC pool, a burst of slow in-flight transactions or recovery scans can exhaust all connections. Once `max-acquire-time` expires, **new `init` requests also stall or fail**, breaking fast accepting at the ingress API.
+* **Unbounded In-Flight Amplification:** Even if `init` succeeds quickly, every accepted saga immediately enters the SEC execution loop (`executionScheduler`). Accepting 20,000 requests per second directly into the database simultaneously unleashes 20,000 in-flight workflows against your Event Store and downstream microservices, causing cascading timeouts and retry storms.
+
+---
+
+== The 4-Tier SQL Scaling Decision Ladder
+
+Choose the architectural tier that matches your peak write profile:
+
+[cols="1,2,2,3",options="header"]
+|===
+| Tier | Architecture Pattern | Best For | Primary Trade-off / Limit
+
+| **Tier 1**
+| **Shared R2DBC Pool + Daily Partitioning** +
+(xref:stacksaga-database-support:sql-database-support/stacksaga-sql-partition-support.adoc[SQL Partition Support])
+| Low-to-moderate steady workloads
+| Keeps B-Tree indexes hot in memory, but `init`, in-flight, and recovery share one pool.
+
+| **Tier 2** +
+_(Roadmap)_
+| **Separate R2DBC Connection Pools** +
+_(Planned Bulkhead Isolation)_
+| Moderate-to-high traffic where bursty in-flight/recovery work must not starve `init`
+| Eliminates JVM-side pool starvation, but all pools still share one SQL primary writer node (IOPS, WAL, B-Tree locks, `max_connections`).
+
+| **Tier 3**
+| **Queue-Based Load Leveling with Kafka** +
+(`fireAndWait()` + `executeAsFuture()` / `fireAndWait().executeAsFuture()`)
+| **Giant heavy-write peaks** on MySQL or PostgreSQL
+| Decouples ingress bursts from SQL writes; HTTP `202` returns a client `correlationId` rather than StackSaga's `transactionId` immediately.
+
+| **Tier 4**
+| **Wide-Column Event Store** +
+(xref:stacksaga-database-support:cassandra-database-support/stacksaga-cassandra-support.adoc[Cassandra] / xref:stacksaga-database-support:scylladb-database-support/stacksaga-scylladb-support.adoc[ScyllaDB])
+| Sustained ultra-high write scale exceeding a single SQL primary
+| Linear multi-node write scaling via Murmur3 + LSM-Trees; relaxed intra-minute FIFO retry ordering.
+|===
+
+---
+
+== Tier 2 (Planned): Separate Connection Pools (Bulkhead Isolation)
+
+A planned enhancement for `stacksaga-*-reactive-support` separates the R2DBC connection factory into workload-isolated pools (for example: an **Admission/Init pool**, an **Execution/In-Flight pool**, and a **Recovery pool**).
+
+=== What Pool Separation Solves
+Applying the **Bulkhead Pattern** at the connection-pool boundary guarantees that heavy in-flight step writes or Retry-Node batch scans cannot exhaust connections reserved for admitting new transactions (`init`).
+
+=== Why Separate Pools Are Still Insufficient for Giant Write Peaks
+Even with isolated pools in the application tier, **three physical database constraints remain**:
+
+1. **Single Primary Writer Bottleneck:** Both pools still write to the **same MySQL or PostgreSQL primary node**. They share the same disk I/O (WAL / redo-log `fsync`), CPU cores, buffer pool, and B-Tree index page locks (including unique `idempotency_key` index enforcement).
+2. **Total Connection Budget:** Increasing pools across pods multiplies server connections:
+   `(initPool.maxSize + executionPool.maxSize + recoveryPool.maxSize) × orchestratorPods` must remain safely within the database server's `max_connections` and optimal concurrency budget (excessive connections degrade SQL throughput via context switching and lock contention).
+3. **Lack of Admission Backpressure:** Fast `init` without throttling still dumps every accepted transaction straight into in-flight execution.
+
+For sustained or extreme burst traffic where raw SQL primary write IOPS would be overwhelmed, move to **Tier 3: Queue-Based Load Leveling**.
+
+---
+
+== Tier 3: Queue-Based Load Leveling (Fast Accepting) with Apache Kafka
+
+To guarantee sub-10ms **Fast Accepting** during massive traffic spikes while protecting your SQL Event Store from overload, place **Apache Kafka** in front of the StackSaga Orchestrator as a durable, horizontally scalable shock absorber.
+
+[source,text]
+----
+[ Client Traffic Burst (e.g. 50k+ RPS) ]
+                 │
+                 ▼
+  ┌──────────────────────────────┐
+  │   Fast Acceptor API (REST)   │  ──► Returns HTTP 202 Accepted immediately
+  │  Validates + Assigns Req ID  │      (Zero SQL Event Store calls on ingress)
+  └──────────────┬───────────────┘
+                 │ Produce
+                 ▼
+      [ Kafka: order-init-topic ]       ◄── Absorbs burst via disk-backed partitions
+                 │
+                 │ Bounded Poll (concurrency * max.poll.records)
+                 ▼
+  ┌──────────────────────────────┐
+  │   Orchestrator @KafkaListener│  ──► sagaTemplate.init(...)...fireAndWait().executeAsFuture()
+  │     (Load-Leveled Consumer)  │      Wait-states (.pauseUntilResume) release consumer immediately
+  └──────────────┬───────────────┘
+                 │ Controlled Write Rate
+                 ▼
+      [ SQL Event Store (MySQL/PG) ]    ◄── Steady, predictable R2DBC pool utilization
+
+  ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─
+
+  [ External Webhook / Async Reply ]
+                 │
+                 ▼
+     [ Kafka: order-resume-topic ]      ◄── Buffers callback bursts too
+                 │
+                 │ Bounded Poll (concurrency * max.poll.records)
+                 ▼
+  ┌──────────────────────────────┐
+  │   Orchestrator @KafkaListener│  ──► sagaTemplate.resume(...)...fireAndWait().executeAsFuture()
+  │   (Backpressure-Safe Resume) │      Pipeline stays alive across scheduler shifts until segment ends
+  └──────────────┬───────────────┘
+                 │ Controlled Write Rate
+                 ▼
+      [ SQL Event Store (MySQL/PG) ]
+----
+
+=== 1. Fast Accepting Ingestion Layer (Producer)
+
+The ingress controller does **not** invoke `sagaTemplate.init(...)`. Instead, it validates the request, generates (or reads) a deterministic `correlationId` / `idempotencyKey`, publishes an event to Kafka, and returns `HTTP 202 Accepted`:
+
+[source,java]
+----
+@PostMapping("/orders")
+public ResponseEntity<OrderAcceptedResponse> acceptOrder(
+        @RequestHeader(value = "Idempotency-Key", required = false) String clientKey,
+        @RequestBody PlaceOrderRequest request) {
+
+    String correlationKey = clientKey != null ? clientKey : "order:" + request.getOrderNumber();
+    OrderInitCommand command = new OrderInitCommand(correlationKey, request);
+
+    kafkaTemplate.send("order-init-topic", correlationKey, command);
+    return ResponseEntity.accepted().body(new OrderAcceptedResponse(correlationKey));
+}
+----
+
+[NOTE]
+.Client Contract Trade-Off: `correlationKey` vs. `transactionId`
+====
+Because the saga is initialized asynchronously by the Kafka consumer, the `HTTP 202` response cannot immediately return StackSaga's generated `transactionId`.
+Instead, return the producer's `correlationKey` (which becomes the saga's `idempotencyKey`). If the client needs status tracking, persist a lightweight mapping or query by order/correlation reference once the saga starts.
+====
+
+=== 2. Load-Leveled Init Consumer (`fireAndWait` + `CompletableFuture`)
+
+In the orchestrator consumer, use **`fireAndWait()`** paired with **`idempotencyKey(String)`** so that:
+
+* Each record is acknowledged **only after** its initial run segment ends (`COMPLETED`, `REVERTED`, `PAUSED`, or `RETRY_PARKED`).
+* Time spent paused (`.pauseUntilResume(...)`) or waiting for async retries does **not** hold the consumer.
+* Duplicate redeliveries resolve atomically to `TransactionRunOutcome.DUPLICATE`.
+
+With **Spring Boot 3.3+ / Spring for Apache Kafka 3.2+**, returning a `CompletableFuture` via `.executeAsFuture()` bridges StackSaga's internal reactive pipeline to standard Spring Boot consumers without blocking Kafka poll threads (preventing `max.poll.interval.ms` rebalance timeouts):
+
+[source,java]
+----
+@KafkaListener(
+        topics = "order-init-topic",
+        groupId = "order-orchestrator-init",
+        concurrency = "4",
+        properties = { "max.poll.records=5" } // <1>
+)
+public CompletableFuture<Void> onOrderInit(OrderInitCommand command) {
+    return this.sagaTemplate
+            .init(() -> OrderDomainEntity.from(command))
+            .configure(config -> config
+                    .transactionLifetime(Duration.ofHours(24))
+                    .defaultRestoreOnCrashDelay(Duration.ofMinutes(5))
+                    .idempotencyKey(command.correlationKey())) // <2>
+            .startWith(ValidateUserExecutor.class)
+            .fireAndWait()
+            .executeAsFuture() // <3>
+            .thenAccept(result ->
+                    log.info("Order saga {} finished init segment: {}", result.transactionId(), result.outcome()));
+}
+----
+
+<1> **Critical backpressure bound:** When returning `CompletableFuture`, Spring Kafka dispatches all records from one `poll()` concurrently before auto-pausing the partition. Leaving `max.poll.records` at Kafka's default `500` would launch `4 × 500 = 2,000` concurrent sagas at once! Explicitly cap `max.poll.records` (e.g., `5`–`10`).
+<2> Guarantees at-most-once saga admission even if Kafka redelivers the message after a crash.
+<3> Bridges `Mono<TransactionRunResult>` to `CompletableFuture<TransactionRunResult>`. Spring Kafka automatically uses `MANUAL` async acks, pauses the partition while futures are in flight, and commits offsets upon completion.
+
+TIP: On Spring Kafka versions older than 3.2, use a `void` listener with `Acknowledgment` and blocking `.fireAndWait().execute()` as shown in xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc#fire-and-wait[Waiting for the Run: `fireAndWait`].
+
+=== 3. Backpressure-Safe Resume Consumer (`fireAndWait().executeAsFuture()`)
+
+Resuming paused sagas from external callbacks or downstream reply queues can also experience traffic spikes and hit the exact same SQL connection pool.
+
+StackSaga's `sagaTemplate.resume(...).fireAndWait().executeReactive()` / `.fireAndWait().executeAsFuture()` **preserves end-to-end backpressure**: although the engine shifts execution onto `executionScheduler`, the reactive pipeline remains chained (never detached) until the resumed run segment completes, reverts, pauses again, or parks for retry.
+
+[source,java]
+----
+@KafkaListener(
+        topics = "order-resume-topic",
+        groupId = "order-orchestrator-resume",
+        concurrency = "4",
+        properties = { "max.poll.records=5" } // <1>
+)
+public CompletableFuture<Void> onOrderResume(OrderResumeEvent event) {
+    return this.sagaTemplate
+            .resume(event.resumeKey(), Duration.ofMinutes(15))
+            .put("gatewayRef", event.gatewayRef())
+            .put("status", event.status())
+            .fireAndWait().executeAsFuture() // <2>
+            .handle((result, ex) -> {
+                if (ex != null) {
+                    Throwable cause = ex instanceof CompletionException ? ex.getCause() : ex;
+                    if (cause instanceof InvalidTransactionResumeKeyException resumeEx
+                            && resumeEx.isSafeToAcknowledge()) { // <3>
+                        log.warn("Ignoring stale/duplicate resumeKey {}: {}", event.resumeKey(), resumeEx.getReason());
+                        return null; // Complete normally so Kafka commits offset
+                    }
+                    throw ex instanceof RuntimeException re ? re : new CompletionException(cause);
+                }
+                log.info("Resumed saga {} finished segment: {}", result.transactionId(), result.outcome());
+                return null;
+            });
+}
+----
+
+<1> Bounds concurrent resumed run segments per pod to `concurrency × max.poll.records` (`4 × 5 = 20`).
+<2> Returns `CompletableFuture<TransactionRunResult>` that completes only when the resumed run segment finishes (or emits `TransactionRunOutcome.NOT_RESUMED`).
+<3> **Poison-pill protection:** Inspect `InvalidTransactionResumeKeyException#isSafeToAcknowledge()`. Stale or duplicate callbacks (`ALREADY_RESUMED`, `STALE_TRYOUT`, `RETENTION_EXPIRED`) return `true` — complete the future normally so Kafka commits the offset instead of looping forever. `NOT_ACTIVE` returns `false`, allowing Spring Kafka's error handler to retry briefly in case a fast callback arrived slightly before a Pattern 2 commit.
+
+[IMPORTANT]
+.Recommended Spring Kafka Container Settings for `CompletableFuture` Listeners
+====
+* Set `containerProperties.setAwaitAsyncResultsOnStop(true)` (available in modern Spring Kafka) so graceful shutdowns wait for active saga run segments before closing and committing offsets.
+* Remember that within a single `poll()` batch, records execute concurrently, so strict per-partition ordering is not preserved across records inside the same poll batch.
+* Keep `stacksaga.scheduler.execution.parallelism` and `stacksaga.datasource.r2dbc.pool.max-size` aligned with your total pod concurrency.
+====
+
+[NOTE]
+.Further Reading: Spring for Apache Kafka Async Returns
+====
+For full details on how `@KafkaListener` handles `CompletableFuture` and `Mono` return types—including automatic `MANUAL` acks, out-of-order commit tracking (`asyncAcks`), and partition pausing—see the official https://docs.spring.io/spring-kafka/reference/kafka/receiving-messages/async-returns.html[Spring for Apache Kafka: Async Returns] documentation.
+====
+
+=== 4. Sizing Concurrency Against Your SQL Pool
+
+Because **Init consumers**, **Resume consumers**, and **Retry-Node recovery** all share the SQL Event Store:
+
+[source,text]
+----
+Max Active Saga Writes per Pod =
+    (Init Concurrency × Init max.poll.records)
+  + (Resume Concurrency × Resume max.poll.records)
+  + stacksaga.transaction.recovery-node.concurrency   (on Retry-Nodes only)
+----
+
+Size `stacksaga.datasource.r2dbc.pool.max-size` to cover your expected concurrent DB operations per pod, and verify that `pool.max-size × orchestratorPods` fits comfortably within your MySQL/PostgreSQL server's `max_connections` (leaving headroom for application business queries and administrative connections).
+
+---
+
+== Tier 4: Why Wide-Column Databases (Cassandra / ScyllaDB) Usually Do Not Need This
+
+If your Event Store runs on xref:stacksaga-database-support:cassandra-database-support/stacksaga-cassandra-support.adoc[Apache Cassandra] or xref:stacksaga-database-support:scylladb-database-support/stacksaga-scylladb-support.adoc[ScyllaDB], **Queue-Based Load Leveling is generally not required to protect the Event Store itself**:
+
+* **Horizontal Shared-Nothing Writes:** Every `transaction_id` is hashed via 64-bit Murmur3 and scattered uniformly across all cluster nodes with zero single-writer bottleneck.
+* **LSM-Tree Storage Engine:** Writes append sequentially to the CommitLog and Memtable without relational B-Tree page locks or single-node connection-pool contention.
+* **Multiplexed Async Driver:** The DataStax reactive driver multiplexes thousands of concurrent non-blocking requests over a small set of persistent TCP connections.
+
+[NOTE]
+.Two Cases Where Kafka + `fireAndWait()` Still Helps on Cassandra / ScyllaDB
+====
+1. **Protecting Downstream Utility Services:** Even if Cassandra easily absorbs 50,000 saga `init` writes/sec, `fireAndForget()` immediately invokes downstream REST/gRPC services (`payment-service`, legacy SQL systems). If those downstream services cannot handle burst traffic, Kafka + `fireAndWait()` remains valuable as a **downstream rate limiter**.
+2. **Paxos LWT Idempotency Checks (`ConsistencyMode.STRICT`):** Claiming a custom `idempotencyKey` with `ConsistencyMode.STRICT` uses Paxos Lightweight Transactions (multi-round-trip consensus), which is significantly heavier than standard `LOCAL_QUORUM` writes.
+====

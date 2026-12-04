@@ -467,7 +467,7 @@ public class PaymentWebhookController {
     public ResponseEntity<Void> handleWebhook(@RequestBody PaymentWebhookPayload payload) {
         sagaTemplate.resume(payload.getResumeKey(), Duration.ofMinutes(15))
                 .put("authCode", payload.getAuthCode())
-                .put("status", payload.getStatus())
+                .put("status", payload.getStatus()).fireAndForget()
                 .execute();
         return ResponseEntity.ok().build();
     }
@@ -490,13 +490,13 @@ public class PaymentKafkaResponseListener {
     public void onPaymentCompleted(PaymentEventMessage message) {
         sagaTemplate.resume(message.getResumeKey(), Duration.ofMinutes(15))
                 .put("authCode", message.getAuthCode())
-                .put("status", message.getStatus())
+                .put("status", message.getStatus()).fireAndForget()
                 .execute();
     }
 }
 ----
 
-TIP: `execute()` returns once the resumption is accepted. To make the listener wait until the resumed run has ended, so that the number of resumed transactions running at once stays bounded, use `executeAndWait()`. See xref:stacksaga-sync/orchestrator/stacksaga_template.adoc#fire-and-wait[Waiting for the Run: `fireAndWait`].
+TIP: `execute()` returns once the resumption is accepted. To make the listener wait until the resumed run has ended, so that the number of resumed transactions running at once stays bounded, use `fireAndWait().execute()`. See xref:stacksaga-sync/orchestrator/stacksaga_template.adoc#fire-and-wait[Waiting for the Run: `fireAndWait`].
 
 ===== Example 2.C: Awakening via a User Action (Manual Manager Approval Endpoint)
 
@@ -518,7 +518,7 @@ public class OrderApprovalController {
     ) {
         sagaTemplate.resume(resumeKey, Duration.ofHours(1))
                 .put("approvedBy", managerId)
-                .put("approvalStatus", "APPROVED")
+                .put("approvalStatus", "APPROVED").fireAndForget()
                 .execute();
         return ResponseEntity.ok().build();
     }
