@@ -692,7 +692,7 @@ StackSaga gives you two ways to observe what a saga is doing:
 
 | **Push (Real-time)**
 | xref:#state-change-listeners[`TransactionEventListener`] / `ReactiveTransactionEventListener`
-| Instant reactions after each step (WebSocket UI progress, metrics, debug logs).
+| Instant, at-most-once (best-effort) notifications after each step (WebSocket UI progress, metrics, debug logs).
 
 | **Pull (On-demand)**
 | xref:#getcurrentstate-on-demand[`sagaTemplate.getCurrentState(txId)`]
@@ -710,17 +710,18 @@ Implement `TransactionEventListener<DE>` (blocking) or `ReactiveTransactionEvent
 The next step in the saga starts **only after `onStateChanged` finishes**. Slow I/O or heavy computations inside a listener directly increase transaction latency—offload heavy work to a separate thread pool if needed.
 ====
 
-[[at-least-once-listener-semantics]]
+[[at-most-once-listener-semantics]]
 [WARNING]
-.Crucial: Never Put Critical Business Logic Inside Event Listeners
+.Crucial: At-Most-Once Semantics — Never Put Critical Business Logic Inside Event Listeners
 ====
-Understanding the **Event Store Commit Barrier** and **Crash Window** prevents subtle production bugs:
+For each committed state transition, event listeners execute with **at-most-once semantics** (`0` or `1` invocations). Understanding the **Event Store Commit Barrier** and **Crash Window** explains why:
 
 1. **Commit First, Notify Second:** StackSaga always persists the step result to the Event Store *before* calling `onStateChanged`—otherwise a crash mid-write could send a "success" notification for a step that never saved.
 2. **The Crash Window (Zero Invocations):** If the JVM crashes right after committing step A and before `onStateChanged` finishes, cluster recovery resumes directly from step B and **will not re-invoke the listener for step A**.
-3. **Timeout Re-Executions (Multiple Invocations):** If a paused executor times out and re-executes, `onStateChanged` is invoked again.
+3. **Swallowed Listener Errors (No Retry):** If `onStateChanged` throws an exception (or returns an error `Mono`), StackSaga logs the error and continues the saga without retrying the listener—so a faulty listener never aborts a transaction, but the notification is lost.
+4. **Timeout Re-Executions (New Transition, New Trigger):** While each single state-commit event triggers the listener at most once, if a paused executor times out and re-executes, that new transition invokes `onStateChanged` again.
 
-**Rule of Thumb:** Use listeners only for ephemeral observations (UI progress, metrics, logs). If an action *must* run reliably (invoices, emails, audit records), model it as a formal xref:stacksaga-sync/orchestrator/executor_architecture.adoc#query-executors[`QueryExecutor`] (or `CommandExecutor` if it needs rollback).
+**Rule of Thumb:** Treat listeners as **at-most-once, best-effort** hooks strictly for ephemeral observations (UI progress, metrics, logs). If an action *must* run reliably even across crashes (invoices, emails, audit records), model it as a formal xref:stacksaga-sync/orchestrator/executor_architecture.adoc#query-executors[`QueryExecutor`] (or `CommandExecutor` if it needs rollback).
 
 .Developer Decision Matrix: Where Should Your Logic Live?
 [cols="2,2,1,2,1",options="header"]
@@ -729,7 +730,7 @@ Understanding the **Event Store Commit Barrier** and **Crash Window** prevents s
 
 | Live UI progress bars, metrics, debug logs
 | xref:#state-change-listeners[`TransactionEventListener`]
-| ❌ Ephemeral
+| ❌ Ephemeral (At-most-once)
 | Ignored
 | ❌ Not a span
 
@@ -937,9 +938,9 @@ StackSaga uses Event Sourcing. If a paused step times out, uncommitted in-memory
 
 *No.* Compensations can only throw `RetryableExecutorException` because there is no compensation for a failed compensation. If an unhandled `RuntimeException` escapes `doRevert()`, the saga becomes a xref:retry-ring-coordinator:disabled-and-terminated-transaction.adoc#terminated-transactions[Terminated Transaction] and requires manual inspection in the xref:trace-window:stacksaga-trace-window.adoc[Trace Window]. Write `doRevert()` defensively and idempotently.
 
-=== Q5: Why can `onStateChanged` run multiple times, or zero times during a crash?
+=== Q5: Why can `onStateChanged` be skipped on a crash, or run again on a timeout?
 
-Timeout re-executions trigger listeners again (at-least-once), while a JVM crash right after an Event Store commit skips the listener on cluster recovery (because the next node resumes from the following executor). Never put mandatory business logic in listeners—use a `QueryExecutor` instead.
+For each committed state transition, listener delivery follows **at-most-once semantics** (`0` or `1` invocations): a JVM crash right after an Event Store commit (or an error thrown inside the listener) skips `onStateChanged` because cluster recovery resumes from the next executor without retrying the notification. Conversely, if a paused executor times out and re-executes, that new transition triggers `onStateChanged` again. Never put mandatory business logic in listeners—use a `QueryExecutor` instead.
 
 === Q6: Do we need distributed locks (like Redis / Redlock) to stop two pods from retrying the same saga?
 
