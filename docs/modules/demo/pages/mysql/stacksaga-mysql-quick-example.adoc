@@ -29,7 +29,7 @@ Depending on your business requirements, you can structure any saga in three way
 2. **Purely Pausable Long-Running Transactions (Pausable LRT / HITL)**:
 * Business steps intentionally pause execution by returning `.asSync().pauseUntilResume(duration)` (following xref:ROOT:unified-saga-patterns.adoc#usip-pattern-2-correlated-park-resume[USIP Pattern 2: Correlated Park-and-Resume]).
 * The SEC safely commits state to the Event Store and **releases 100% of CPU worker threads and database connections** while the transaction sleeps ("Park and Wait").
-* Resumed only when an external trigger (such as a customer webhook, KYC verification, or manager sign-off) invokes xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc#resuming-paused-transactions[`sagaTemplate.resume(resumeKey, retentionDuration)`].
+* Resumed only when an external trigger (such as a customer webhook, KYC verification, or manager sign-off) invokes xref:sec:orchestrator/stacksaga_template.adoc#resuming-paused-transactions[`sagaTemplate.resume(resumeKey, retentionDuration)`].
 
 3. **Mixed-Style Long-Running Transactions (The Real-World Standard)**:
 * Real-world enterprise workflows routinely interleave automated, sub-second steps with real-world delays (such as payment gateway redirects or order readiness webhooks).
@@ -87,11 +87,11 @@ If any step fails (or if the payment provider sends a declined callback), StackS
 Selecting between `QueryExecutor` vs `CommandExecutor` and Continuous Straight-Through (`.noPause()`) vs Pausable Wait-State (`.pauseUntilResume(...)`) is a deliberate architectural choice defined by the xref:ROOT:unified-saga-patterns.adoc[Unified Saga Model (USM)]. Understanding the rationale behind each choice ensures you make optimal design decisions in your production microservices:
 
 * **Step 1 (`ValidateUserExecutor`): `QueryExecutor` with Continuous STP**
-** *Why Query?* Validating customer purchasing standing against the User Service is purely read-only—it produces zero state mutations or side effects in downstream systems. By implementing xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#query-executors[`QueryExecutor`] rather than `CommandExecutor`, StackSaga's reverse autopilot automatically skips and prunes this step during rollback. No compensation method is required, eliminating unnecessary reverse network calls.
+** *Why Query?* Validating customer purchasing standing against the User Service is purely read-only—it produces zero state mutations or side effects in downstream systems. By implementing xref:sec:orchestrator/executor_architecture.adoc#query-executors[`QueryExecutor`] rather than `CommandExecutor`, StackSaga's reverse autopilot automatically skips and prunes this step during rollback. No compensation method is required, eliminating unnecessary reverse network calls.
 ** *Why Continuous STP (`.noPause()`)?* Internal user validation completes in milliseconds. There is no human wait or asynchronous redirect; therefore, it adheres to xref:ROOT:unified-saga-patterns.adoc#usip-pattern-1-direct-synchronous[USIP Pattern 1: Direct Synchronous Integration] to advance immediately to the next step.
 
 * **Step 2 (`ReserveOrderExecutor`): `CommandExecutor` with Continuous STP**
-** *Why Command?* Reserving product inventory in the Warehouse Service mutates distributed state by locking physical or virtual stock. Because it creates real-world business side effects, it must implement xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#command-executors[`CommandExecutor`] with a matching `doRevert()` method. If a downstream step (such as payment) fails, the SEC invokes `doRevert()` to release the reserved stock back to the warehouse.
+** *Why Command?* Reserving product inventory in the Warehouse Service mutates distributed state by locking physical or virtual stock. Because it creates real-world business side effects, it must implement xref:sec:orchestrator/executor_architecture.adoc#command-executors[`CommandExecutor`] with a matching `doRevert()` method. If a downstream step (such as payment) fails, the SEC invokes `doRevert()` to release the reserved stock back to the warehouse.
 ** *Why Continuous STP (`.noPause()`)?* Automated inventory reservation against an internal microservice completes in milliseconds, making continuous straight-through execution the natural fit.
 
 * **Step 3 (`InitiatePaymentExecutor`): `CommandExecutor` with Pausable LRT Wait-State**
@@ -115,7 +115,7 @@ This order introduces a dangerous race condition in high-throughput or asynchron
 ====
 
 * **Step 4 (`FinalizeOrderExecutor`): `CommandExecutor` with Resumed Continuous STP**
-** *Why Command?* Fulfilling an order and updating local order tables changes state. If fulfillment fails, or if the payment gateway returned a declined status in `ResumeContext`, `FinalizeOrderExecutor` throws a xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#exceptions[`NonRetryableExecutorException`], initiating reverse compensation across `InitiatePaymentExecutor` and `ReserveOrderExecutor`.
+** *Why Command?* Fulfilling an order and updating local order tables changes state. If fulfillment fails, or if the payment gateway returned a declined status in `ResumeContext`, `FinalizeOrderExecutor` throws a xref:sec:orchestrator/executor_architecture.adoc#exceptions[`NonRetryableExecutorException`], initiating reverse compensation across `InitiatePaymentExecutor` and `ReserveOrderExecutor`.
 ** *Why Resumed Continuous STP (`.noPause().complete()`)?* Once awakened by the webhook, final order confirmation is a fully automated internal operation that runs straight-through to terminal completion (`.complete()`), fulfilling xref:ROOT:unified-saga-patterns.adoc#usnp-1-2-terminal-completion[USNP Pattern 1.2: Terminal Saga Completion].
 
 We build this up across three progressive stages:
@@ -224,7 +224,7 @@ IMPORTANT: You can also use the http://init.stacksaga.org/[StackSaga Initializer
 
 The `DomainEntity` serves as the aggregate root and state carrier throughout the transaction lifecycle.
 Every executor consumes existing transactional data produced by previous steps and contributes newly produced state as the business process moves forward.
-Upon completion of each span, the SEC serializes the updated aggregate and commits an immutable snapshot to MySQL. xref:implementations:stacksaga-sync/orchestrator/domain-entity.adoc[Read more about Domain Entity Architecture].
+Upon completion of each span, the SEC serializes the updated aggregate and commits an immutable snapshot to MySQL. xref:sec:orchestrator/domain-entity.adoc[Read more about Domain Entity Architecture].
 
 [source,java]
 ----
@@ -290,7 +290,7 @@ public class OrderDomainEntity extends DomainEntity {
 === Creating the Executors
 
 Now, we implement the four atomic executors. Each executor encapsulates **exactly one atomic operation** (such as calling a downstream microservice or database), demonstrates reading from and updating the `DomainEntity` aggregator, and navigates using the staged 4-stage builder:
-`Event` ➔ `Mode (.asSync() / .asAsync())` ➔ `Lifecycle (.noPause() / .pauseUntilResume())` ➔ `Destination (.toNextExecutor() / .complete())`. (See xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#step-manager-navigation-reference[Step Manager Navigation Reference]).
+`Event` ➔ `Mode (.asSync() / .asAsync())` ➔ `Lifecycle (.noPause() / .pauseUntilResume())` ➔ `Destination (.toNextExecutor() / .complete())`. (See xref:sec:orchestrator/executor_architecture.adoc#step-manager-navigation-reference[Step Manager Navigation Reference]).
 
 ==== 1. ValidateUserExecutor (QueryExecutor — Continuous STP)
 
@@ -301,7 +301,7 @@ Notice how it reads `currentDomainEntityState.getUsername()` and enriches the ag
 [NOTE]
 .Pattern Rationale: QueryExecutor + Continuous STP (USIP Pattern 1)
 ====
-* **Executor Type**: Implements xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#query-executors[`QueryExecutor<OrderDomainEntity>`] because querying user status produces no durable side-effects. If a downstream step fails, the SEC's reverse autopilot automatically bypasses this query, eliminating redundant rollback calls.
+* **Executor Type**: Implements xref:sec:orchestrator/executor_architecture.adoc#query-executors[`QueryExecutor<OrderDomainEntity>`] because querying user status produces no durable side-effects. If a downstream step fails, the SEC's reverse autopilot automatically bypasses this query, eliminating redundant rollback calls.
 * **Navigation**: Uses `.asSync().noPause().toNextExecutor(...)` (xref:ROOT:unified-saga-patterns.adoc#usip-pattern-1-direct-synchronous[USIP Pattern 1]) because user validation completes in milliseconds without external delays.
 ====
 
@@ -357,7 +357,7 @@ Reserves product inventory in the warehouse service. It implements `CommandExecu
 [NOTE]
 .Pattern Rationale: CommandExecutor + Continuous STP (USIP Pattern 1 & USNP Pattern 2.1)
 ====
-* **Executor Type**: Implements xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#command-executors[`CommandExecutor<OrderDomainEntity>`] because reserving stock modifies warehouse inventory state. The corresponding `doRevert()` undoes this operation by reading the historical `reservationId` from `finalDomainEntityState`.
+* **Executor Type**: Implements xref:sec:orchestrator/executor_architecture.adoc#command-executors[`CommandExecutor<OrderDomainEntity>`] because reserving stock modifies warehouse inventory state. The corresponding `doRevert()` undoes this operation by reading the historical `reservationId` from `finalDomainEntityState`.
 * **Reverse Routing**: In `doRevert()`, calling `.resumeToNextDefaultExecutor()` activates xref:ROOT:unified-saga-patterns.adoc#usnp-2-1-revert-to-core[USNP Pattern 2.1: Reverse Autopilot], which automatically unwinds backward to the preceding command step without hardcoded reverse paths.
 ====
 
@@ -538,8 +538,8 @@ The SEC restores the `OrderDomainEntity` snapshot, injects callback payload data
 [NOTE]
 .Pattern Rationale: Resumed Step, ResumeContext Decoupling & Terminal Completion
 ====
-* **Decoupled Payloads**: Callback parameters are injected into `ResumeContext` rather than directly mutating the domain aggregate in the REST controller. This preserves domain encapsulation and prevents race conditions (see xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc#resume-context-contract[ResumeContext Contract]).
-* **Failure Pivot**: If payment failed, throwing xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#exceptions[`NonRetryableExecutorException`] immediately halts forward progression and triggers reverse compensation.
+* **Decoupled Payloads**: Callback parameters are injected into `ResumeContext` rather than directly mutating the domain aggregate in the REST controller. This preserves domain encapsulation and prevents race conditions (see xref:sec:orchestrator/stacksaga_template.adoc#resume-context-contract[ResumeContext Contract]).
+* **Failure Pivot**: If payment failed, throwing xref:sec:orchestrator/executor_architecture.adoc#exceptions[`NonRetryableExecutorException`] immediately halts forward progression and triggers reverse compensation.
 * **Completion**: If successful, calling `.complete()` concludes the saga with status `PROCESS_COMPLETED` (xref:ROOT:unified-saga-patterns.adoc#usnp-1-2-terminal-completion[USNP Pattern 1.2: Terminal Saga Completion]).
 ====
 
@@ -635,7 +635,7 @@ public class FinalizeOrderExecutor implements CommandExecutor<OrderDomainEntity>
 [[create-handler]]
 === Creating the Event Handler
 
-Create an event listener implementing `TransactionEventListener<OrderDomainEntity>` to observe transaction lifecycle state changes in real time. (See xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc#state-change-listeners[State Change Listeners Reference]).
+Create an event listener implementing `TransactionEventListener<OrderDomainEntity>` to observe transaction lifecycle state changes in real time. (See xref:sec:orchestrator/stacksaga_template.adoc#state-change-listeners[State Change Listeners Reference]).
 
 [source,java]
 ----
@@ -657,17 +657,17 @@ public class PlaceOrderHandler implements TransactionEventListener<OrderDomainEn
 ====
 `TransactionEventListener` is designed strictly for **observability** (logging, metrics, updating caches, or pushing real-time WebSocket notifications to the UI).
 Never place transactional business logic or non-skippable downstream actions inside `onStateChanged`.
-As detailed in xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc#at-most-once-listener-semantics[At-Most-Once Listener Semantics and the Crash Window], listener notifications have **at-most-once semantics** per committed state transition: the SEC commits state to the Event Store *before* calling listeners to preserve atomicity, so if the process crashes immediately after commit, cluster restoration resumes from the next executor and will **not** re-invoke this listener.
-If an operation must reliably run as part of the saga, model it as a formal xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#query-executors[`QueryExecutor`] instead. For a comparison of component responsibilities, consult the xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc#at-most-once-listener-semantics[Developer Decision Matrix].
+As detailed in xref:sec:orchestrator/stacksaga_template.adoc#at-most-once-listener-semantics[At-Most-Once Listener Semantics and the Crash Window], listener notifications have **at-most-once semantics** per committed state transition: the SEC commits state to the Event Store *before* calling listeners to preserve atomicity, so if the process crashes immediately after commit, cluster restoration resumes from the next executor and will **not** re-invoke this listener.
+If an operation must reliably run as part of the saga, model it as a formal xref:sec:orchestrator/executor_architecture.adoc#query-executors[`QueryExecutor`] instead. For a comparison of component responsibilities, consult the xref:sec:orchestrator/stacksaga_template.adoc#at-most-once-listener-semantics[Developer Decision Matrix].
 ====
 
 [[creating-controller]]
 === Creating the Controller (Trigger, Callback Webhook & Status)
 
 We expose three REST endpoints demonstrating `SagaTemplate` operations:
-1. `POST /api/v1/order`: Initiates the saga via `sagaTemplate.init(...)` using xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc#stackSagaTemplate_usage_in_non_reactive_environment[fireAndForget].
-2. `POST /api/v1/order/callback/payment`: Receives external webhooks and resumes the saga via xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc#fluent-resume-spec[sagaTemplate.resume(resumeKey, retentionDuration)].
-3. `GET /api/v1/order/status?order-id={id}`: Pulls the transaction snapshot on demand via xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc#getcurrentstate-on-demand[sagaTemplate.getCurrentState(orderId).fetch()].
+1. `POST /api/v1/order`: Initiates the saga via `sagaTemplate.init(...)` using xref:sec:orchestrator/stacksaga_template.adoc#stackSagaTemplate_usage_in_non_reactive_environment[fireAndForget].
+2. `POST /api/v1/order/callback/payment`: Receives external webhooks and resumes the saga via xref:sec:orchestrator/stacksaga_template.adoc#fluent-resume-spec[sagaTemplate.resume(resumeKey, retentionDuration)].
+3. `GET /api/v1/order/status?order-id={id}`: Pulls the transaction snapshot on demand via xref:sec:orchestrator/stacksaga_template.adoc#getcurrentstate-on-demand[sagaTemplate.getCurrentState(orderId).fetch()].
 
 [source,java]
 ----
@@ -751,12 +751,12 @@ public class PlaceOrderController {
 }
 ----
 
-TIP: The demo starts each saga with `withoutIdempotency()` to stay minimal. When a saga can be triggered more than once for the same request (a client resending the order, an event redelivered by a broker), give it a transaction idempotency key instead. See xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc#transaction-idempotency[Transaction Idempotency].
+TIP: The demo starts each saga with `withoutIdempotency()` to stay minimal. When a saga can be triggered more than once for the same request (a client resending the order, an event redelivered by a broker), give it a transaction idempotency key instead. See xref:sec:orchestrator/stacksaga_template.adoc#transaction-idempotency[Transaction Idempotency].
 
 [[tuning-configuration]]
 === Tune Configuration
 
-Configure your `application.properties` (or `application.yml`). For complete parameter options, see xref:implementations:stacksaga-sync/orchestrator/properties.adoc[StackSaga Configuration Properties Reference].
+Configure your `application.properties` (or `application.yml`). For complete parameter options, see xref:sec:orchestrator/properties.adoc[StackSaga Configuration Properties Reference].
 
 [source,properties]
 ----
@@ -945,7 +945,7 @@ curl -X POST http://localhost:8080/api/v1/order/callback/payment \
       }'
 ----
 
-`FinalizeOrderExecutor` throws xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#exceptions[`NonRetryableExecutorException`].
+`FinalizeOrderExecutor` throws xref:sec:orchestrator/executor_architecture.adoc#exceptions[`NonRetryableExecutorException`].
 The SEC halts forward progress and activates **Deterministic Reverse Autopilot** (xref:ROOT:unified-saga-patterns.adoc#usnp-2-1-revert-to-core[USNP Pattern 2.1]):
 
 1. `FinalizeOrderExecutor.doRevert()` marks the order canceled (`ORDER_FINALIZATION_REVERTED`).
@@ -1182,23 +1182,23 @@ This quick example covered the essential mechanics of building a mixed-style sag
 
 | *Executor Architecture*
 | Detailed specifications for `CommandExecutor`, `QueryExecutor`, `ReactiveCommandExecutor`, and method parameter contracts.
-| xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc[Executor Architecture & Component Reference]
+| xref:sec:orchestrator/executor_architecture.adoc[Executor Architecture & Component Reference]
 
 | *SagaTemplate Operations*
 | Programmatic initiation (`fireAndForget`), fluent resumption (`ResumeSpec`), and on-demand queries (`getCurrentState`).
-| xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc[SagaTemplate Reference Guide]
+| xref:sec:orchestrator/stacksaga_template.adoc[SagaTemplate Reference Guide]
 
 | *State Aggregation (Domain Entity)*
 | Jackson polymorphic serialization, schema versioning, and snapshot storage in R2DBC event stores.
-| xref:implementations:stacksaga-sync/orchestrator/domain-entity.adoc[Domain Entity (DE) Architecture]
+| xref:sec:orchestrator/domain-entity.adoc[Domain Entity (DE) Architecture]
 
 | *Exception & Failure Taxonomy*
 | Distinguishing transient infrastructure failures (`RetryableExecutorException`) from definitive business errors (`NonRetryableExecutorException`).
-| xref:ROOT:retryable_executor_exception.adoc[Retryable] & xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#exceptions[Non-Retryable Exceptions]
+| xref:ROOT:retryable_executor_exception.adoc[Retryable] & xref:sec:orchestrator/executor_architecture.adoc#exceptions[Non-Retryable Exceptions]
 
 | *Configuration & Tuning*
 | Scheduler parallelism, pool capacities, event store retries, and cluster topology tuning.
-| xref:implementations:stacksaga-sync/orchestrator/properties.adoc[Configuration Properties Reference]
+| xref:sec:orchestrator/properties.adoc[Configuration Properties Reference]
 
 | *Trace Window Observability*
 | Connecting your microservices to the web portal for real-time transaction graph inspection, step latency tracking, and compensation visualization.

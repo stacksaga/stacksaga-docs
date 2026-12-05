@@ -1,6 +1,7 @@
 :description: Technical reference and implementation guide for StackSaga Executors -- Command, Query, Pre-Executors, and Post-Executors, method signatures and context objects, exception handling, and staged step manager navigation for resilient distributed microservices.
 :keywords: StackSaga, saga executors, CommandExecutor, QueryExecutor, PreExecutor, PostExecutor, ReactivePreExecutor, ReactivePostExecutor, stepManager, pauseUntilResume, noPause, toNextExecutor, resumeToNextExecutor, resumeToNextDefaultExecutor, toNextDefaultExecutor, toNextPreExecutor, toNextPostExecutor, asSync, asAsync, AsyncInvoker, complete, event sourcing, idempotencyKey, correlationKey, compensation, doRevert, doProcess, Spring Boot, distributed transactions
 :page-priority: 0.7
+:page-aliases: implementations:orchestrator/executor_architecture.adoc, implementations:stacksaga-sync/orchestrator/executor_architecture.adoc
 
 = Saga Executors: Component Reference & Implementation Guide
 
@@ -98,7 +99,7 @@ Consider an e-commerce order checkout where a customer places an order. The busi
 3. **Payment Service** (`ProcessPaymentCommandExecutor`): Connects over REST/gRPC to authorize and charge the payment gateway.
 4. **Inventory Service** (`ReserveStockCommandExecutor`): Deducts and locks inventory in the warehouse database.
 
-image:implementations:executor/stacksaga-orchestrator-atomic-transactions.drawio.svg[alt="Saga Orchestrator Service and Atomic Transaction Boundaries",width=100%,opts=interactive,scaledwidth=100%]
+image:sec:executor/stacksaga-orchestrator-atomic-transactions.drawio.svg[alt="Saga Orchestrator Service and Atomic Transaction Boundaries",width=100%,opts=interactive,scaledwidth=100%]
 
 .Orchestrator Service & Atomic Boundaries Reference Guide
 [cols="1,3,6",options="header"]
@@ -187,7 +188,7 @@ See <<outbox-pattern-eliminated,Why StackSaga Eliminates the Transactional Outbo
 
 StackSaga builds upon Java 21 **sealed interfaces** rooted at `SagaExecutor<DE>`, ensuring strict compile-time type safety across blocking and reactive paradigms:
 
-image:implementations:executor/stacksaga-diagram-executor-types-in-stacksaga.svg[alt="Stacksaga Executors types",width=100%,opts=interactive,scaledwidth=100%]
+image:sec:executor/stacksaga-diagram-executor-types-in-stacksaga.svg[alt="Stacksaga Executors types",width=100%,opts=interactive,scaledwidth=100%]
 
 .Executor Interface Taxonomy
 [cols="25%,20%,20%,35%",options="header"]
@@ -423,7 +424,7 @@ public class CreateOrderExecutor implements CommandExecutor<OrderDomainEntity> {
 
 [NOTE]
 ====
-In `doRevert()`, **only `RetryableExecutorException` is allowed**. `NonRetryableExecutorException` is strictly forbidden because in the Saga pattern there is no compensation for a compensation. If compensation fails permanently due to an unhandled exception, the saga becomes a Terminated Transaction requiring manual operator intervention. See xref:stacksaga-sync/orchestrator/stacksaga_template.adoc#advanced-architectural-faq[FAQ Q4: Compensation Error Handling & Terminated Transactions].
+In `doRevert()`, **only `RetryableExecutorException` is allowed**. `NonRetryableExecutorException` is strictly forbidden because in the Saga pattern there is no compensation for a compensation. If compensation fails permanently due to an unhandled exception, the saga becomes a Terminated Transaction requiring manual operator intervention. See xref:orchestrator/stacksaga_template.adoc#advanced-architectural-faq[FAQ Q4: Compensation Error Handling & Terminated Transactions].
 ====
 
 === Supporting Pausable Wait-States (USIP Pattern 2)
@@ -447,7 +448,7 @@ return stepManager
 ** **`idempotencyKey`** (Method Parameter): Business-level idempotency hash. Pass this to external APIs (e.g. in HTTP `Idempotency-Key` headers) to prevent duplicate side effects on the external service upon network retries.
 ** **`stepManager.getResumeKey()`** (`transactionId:tryoutId`): Runtime correlation token encapsulating the attempt-specific **Tryout UID**. Pass this in callback/webhook metadata so that late/stale callbacks from previous timed-out attempts are rejected automatically.
 * When the webhook arrives, call `sagaTemplate.resume(resumeKey, retentionDuration)` (fluent `.put(...)` or `.withContext(resumeContext)`) to wake the saga and invoke `CapturePaymentExecutor`.
-* **Timeout Re-Execution:** If the callback fails to arrive within the configured duration, the Retry Coordinator re-invokes this executor's `doProcess(...)` with a newly generated Tryout UID. See xref:stacksaga-sync/orchestrator/stacksaga_template.adoc#advanced-architectural-faq[FAQ Q1 & Q2: Re-Invocation of Succeeded Steps and Tuning Wait-State Duration].
+* **Timeout Re-Execution:** If the callback fails to arrive within the configured duration, the Retry Coordinator re-invokes this executor's `doProcess(...)` with a newly generated Tryout UID. See xref:orchestrator/stacksaga_template.adoc#advanced-architectural-faq[FAQ Q1 & Q2: Re-Invocation of Succeeded Steps and Tuning Wait-State Duration].
 * See xref:ROOT:unified-saga-patterns.adoc#usip-pattern-2-correlated-park-resume[USIP Pattern 2: Correlated Park-and-Resume] for complete thread lifecycle details.
 
 === Supporting Two-Stage Broker Dispatch with Commit Barrier (USIP Pattern 3)
@@ -627,9 +628,9 @@ See xref:ROOT:unified-saga-patterns.adoc#usnp-query-pruning[Query State Pruning 
 ====
 If an operation must execute immediately following another executor (such as generating an internal receipt, recording an immutable audit ledger entry, or invoking a non-compensable verification) and must **never be skipped under any failure condition (including application crashes)**, model it as a formal **`QueryExecutor`** chained as the next step, rather than placing it inside a `TransactionEventListener`.
 
-* *Why not an Event Listener?* As explained in xref:stacksaga-sync/orchestrator/stacksaga_template.adoc#at-most-once-listener-semantics[At-Most-Once Listener Semantics and the Crash Window], the SEC must durably persist executor state to the Event Store *before* notifying listeners to prevent phantom notifications (so per-commit listener delivery is at-most-once). If the JVM process crashes immediately after state persistence, cluster restoration resumes execution directly from the *next* executor in the workflow, meaning any critical logic inside `onStateChanged` is permanently skipped and will never execute.
+* *Why not an Event Listener?* As explained in xref:orchestrator/stacksaga_template.adoc#at-most-once-listener-semantics[At-Most-Once Listener Semantics and the Crash Window], the SEC must durably persist executor state to the Event Store *before* notifying listeners to prevent phantom notifications (so per-commit listener delivery is at-most-once). If the JVM process crashes immediately after state persistence, cluster restoration resumes execution directly from the *next* executor in the workflow, meaning any critical logic inside `onStateChanged` is permanently skipped and will never execute.
 * *Why QueryExecutor?* `QueryExecutor` instances are first-class saga participants: they are **re-invokable by default**, tracked in the Event Store, self-healed by the xref:retry-ring-coordinator:transaction-retrying-with-retry-coordinator.adoc#retry-node[Retry Subsystem], and fully observable in the xref:trace-window:stacksaga-trace-window.adoc[Trace Window dashboard]. Because they do not implement `doRevert()`, the SEC's Reverse Autopilot prunes them automatically during backward compensation (see xref:ROOT:unified-saga-patterns.adoc#usnp-query-pruning[USNP Query Pruning Pattern]), delivering durability without rollback overhead.
-* *Developer Decision Matrix:* To determine whether your logic should be a `QueryExecutor`, `CommandExecutor`, or `TransactionEventListener`, consult the xref:stacksaga-sync/orchestrator/stacksaga_template.adoc#at-most-once-listener-semantics[Developer Decision Matrix in the SagaTemplate Guide].
+* *Developer Decision Matrix:* To determine whether your logic should be a `QueryExecutor`, `CommandExecutor`, or `TransactionEventListener`, consult the xref:orchestrator/stacksaga_template.adoc#at-most-once-listener-semantics[Developer Decision Matrix in the SagaTemplate Guide].
 ====
 
 === Blocking Query Executor
@@ -706,7 +707,7 @@ When compensating a step requires multiple actions across distinct systems (for 
 StackSaga solves this by allowing developers to attach modular **Pre-Executors** and **Post-Executors** to any host `CommandExecutor`.
 Because they run only during compensation, each hook implements `doRevert` and receives the same `RevertContext` as the host command, so `context.primaryExecutionIdempotencyKey()` gives a hook the key of the host command's forward execution:
 
-image:implementations:executor/Architecture-Stacksaga-command-executor-with-revert-executors.drawio.svg[alt="Command Executor with Pre and Post Executors",width=100%,opts=interactive,scaledwidth=100%]
+image:sec:executor/Architecture-Stacksaga-command-executor-with-revert-executors.drawio.svg[alt="Command Executor with Pre and Post Executors",width=100%,opts=interactive,scaledwidth=100%]
 
 === Declaring Hooks on Host Command Executor
 

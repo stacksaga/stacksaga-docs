@@ -64,9 +64,9 @@ They require dedicated servers, separate databases, background polling workers, 
 StackSaga uses an **Embedded Domain-Centric Orchestrator**:
 
 * The orchestrator engine runs directly inside the microservice that owns the business process (for example, the `Order Service` runs the order placement saga).
-* The **Saga Execution Coordinator (`SEC`)** runs in-process as part of your standard Spring Boot application (see xref:implementations:stacksaga-sync/index.adoc#SEC[Saga Execution Coordinator (SEC)]).
-* Execution steps are governed by strongly-typed Command and Query Executors (see the xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc[Saga Executor Component Reference]), operating over a persistent xref:implementations:stacksaga-sync/orchestrator/domain-entity.adoc[Domain Entity (DE)] state aggregate.
-* Controllers, listeners, and batch jobs initiate and resume transactions using the Spring-managed xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc[SagaTemplate] bean.
+* The **Saga Execution Coordinator (`SEC`)** runs in-process as part of your standard Spring Boot application (see xref:sec:index.adoc#SEC[Saga Execution Coordinator (SEC)]).
+* Execution steps are governed by strongly-typed Command and Query Executors (see the xref:sec:orchestrator/executor_architecture.adoc[Saga Executor Component Reference]), operating over a persistent xref:sec:orchestrator/domain-entity.adoc[Domain Entity (DE)] state aggregate.
+* Controllers, listeners, and batch jobs initiate and resume transactions using the Spring-managed xref:sec:orchestrator/stacksaga_template.adoc[SagaTemplate] bean.
 * Other microservices (like payment, inventory, and notifications) remain simple utility services.
 They do not need to install StackSaga or know anything about the orchestrator.
 
@@ -81,7 +81,7 @@ At its heart, for every span in a long-running transaction, the SEC performs two
 
 The exact timing of that commit *relative to* the external call is the architectural decision that creates the collision risk — and it is precisely what differentiates the three USIP integration patterns introduced in this document.
 
-For a full walkthrough of the SEC execution lifecycle, see xref:implementations:stacksaga-sync/index.adoc#SEC[StackSaga Execution Coordinator (SEC) — Execution Flow].
+For a full walkthrough of the SEC execution lifecycle, see xref:sec:index.adoc#SEC[StackSaga Execution Coordinator (SEC) — Execution Flow].
 ====
 
 === The "Sync vs. Async" Misconception
@@ -101,7 +101,7 @@ A single workflow can use direct REST calls, pause-and-wait states, and message 
 
 To achieve this, the architecture separates coordination into two independent pillars:
 
-image::implementations:executor/Executor-Execution-USM-ARCHITECTURE.svg[alt="The Saga Orchestration Engine Architecture (USM)",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/Executor-Execution-USM-ARCHITECTURE.svg[alt="The Saga Orchestration Engine Architecture (USM)",width=100%,opts=interactive,scaledwidth=100%]
 
 1. **Pillar 1: Unified Saga Integration Patterns (USIP) [Outward System Integration]**: Focuses on **External Integration Mechanics**—how an individual atomic step connects and communicates across the network boundary with downstream services, databases, or message queues, manages thread/memory lifecycles, and enforces Event Store commit barriers.
 2. **Pillar 2: Unified Saga Navigation Patterns (USNP) [Inward Workflow Navigation]**: Focuses on **Internal Workflow Routing**—how execution travels across the saga graph, dynamically routes between command and query executors, concludes transactions, and unwinds historical steps via deterministic reverse autopilot.
@@ -138,7 +138,7 @@ Consider a typical e-commerce order fulfillment saga:
 3. **Step 3 (Warehouse Logistics)**: Dispatches a command message over Apache Kafka to an automated fulfillment center (requires commit barrier safety to prevent race conditions).
 4. **Step 4 (Tax Calculation)**: Read-only query to an external compliance provider.
 
-image::implementations:executor/stacksaga-saga-mixed-style-lrt-pipeline.svg[alt="Mixed-Style Long Running Transaction Pipeline",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/stacksaga-saga-mixed-style-lrt-pipeline.svg[alt="Mixed-Style Long Running Transaction Pipeline",width=100%,opts=interactive,scaledwidth=100%]
 
 To execute a Mixed-Style LRT reliably within a single orchestrator, the engine must formally identify and categorize **every fundamental integration mode**.
 Developers can then freely combine synchronous calls, pausable wait states, and asynchronous message queues within the same workflow, while the engine guarantees state durability and thread safety.
@@ -183,7 +183,7 @@ A direct synchronous call is the simplest and fastest solution.
 
 ==== Architectural Diagram
 
-image::implementations:executor/Executor-Execution-SYNC-CONTINUOUS.svg[alt="Direct Synchronous Execution Pattern (SYNC-CONTINUOUS)",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/Executor-Execution-SYNC-CONTINUOUS.svg[alt="Direct Synchronous Execution Pattern (SYNC-CONTINUOUS)",width=100%,opts=interactive,scaledwidth=100%]
 
 ==== Detailed Flow Walkthrough
 
@@ -233,7 +233,7 @@ Use Pattern 1: send the message inside `doProcess()`, wait for the broker acknow
 Return `.asSync().noPause().toNextExecutor(...)` afterwards.
 A crash before the commit re-publishes the message, so put the `idempotencyKey` in the message and deduplicate in the consumer (at-least-once, effectively-once).
 
-Keep the publish in its own executor, separate from any database write: that split is why a StackSaga application needs no Transactional Outbox (see xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#outbox-pattern-eliminated[Why StackSaga Eliminates the Transactional Outbox Pattern]).
+Keep the publish in its own executor, separate from any database write: that split is why a StackSaga application needs no Transactional Outbox (see xref:sec:orchestrator/executor_architecture.adoc#outbox-pattern-eliminated[Why StackSaga Eliminates the Transactional Outbox Pattern]).
 ====
 
 ==== Advantages of Pattern 1
@@ -369,7 +369,7 @@ When an external resume trigger arrives (via an HTTP webhook, a message broker s
 
 ==== Architectural Diagram
 
-image::implementations:executor/Executor-Execution-SYNC-PAUSED.svg[alt="Correlated Park-and-Resume Execution Pattern (SYNC-PAUSED)",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/Executor-Execution-SYNC-PAUSED.svg[alt="Correlated Park-and-Resume Execution Pattern (SYNC-PAUSED)",width=100%,opts=interactive,scaledwidth=100%]
 
 ==== Detailed Flow Walkthrough
 
@@ -448,7 +448,7 @@ Below are three common real-world examples:
 [TIP]
 .Deep Dive into Saga Resumption & Context Injection
 ====
-For a comprehensive guide on `SagaTemplate` resumption methods, reactive vs. blocking resumption, JSON serialization, and the read-only `ResumeContext` contract, see xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc#resuming-paused-transactions-pausable-lrt[Resuming Paused Transactions via SagaTemplate].
+For a comprehensive guide on `SagaTemplate` resumption methods, reactive vs. blocking resumption, JSON serialization, and the read-only `ResumeContext` contract, see xref:sec:orchestrator/stacksaga_template.adoc#resuming-paused-transactions-pausable-lrt[Resuming Paused Transactions via SagaTemplate].
 ====
 
 ===== Example 2.A: Awakening via an HTTP Webhook Endpoint
@@ -497,7 +497,7 @@ public class PaymentKafkaResponseListener {
 }
 ----
 
-TIP: `execute()` returns once the resumption is accepted. To make the listener wait until the resumed run has ended, so that the number of resumed transactions running at once stays bounded, use `fireAndWait().execute()`. See xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc#fire-and-wait[Waiting for the Run: `fireAndWait`].
+TIP: `execute()` returns once the resumption is accepted. To make the listener wait until the resumed run has ended, so that the number of resumed transactions running at once stays bounded, use `fireAndWait().execute()`. See xref:sec:orchestrator/stacksaga_template.adoc#fire-and-wait[Waiting for the Run: `fireAndWait`].
 
 ===== Example 2.C: Awakening via a User Action (Manual Manager Approval Endpoint)
 
@@ -623,7 +623,7 @@ In reality, **Pattern 3 is the universal Commit-Barrier pattern for ANY asynchro
 
 ==== Architectural Diagram
 
-image::implementations:executor/Executor-Execution-ASYNC-PAUSED.svg[alt="Two-Stage Lazy Dispatch Execution Pattern (ASYNC-PAUSED)",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/Executor-Execution-ASYNC-PAUSED.svg[alt="Two-Stage Lazy Dispatch Execution Pattern (ASYNC-PAUSED)",width=100%,opts=interactive,scaledwidth=100%]
 
 ==== Detailed Flow Walkthrough
 
@@ -649,7 +649,7 @@ The recovery latency is bounded by the *crash retention* (`defaultRestoreOnCrash
 Immediate retries are the developer's responsibility and happen in memory *inside* the lambda.
 Once those retries are exhausted, throw the exception type declared in `.invoker(lambda, duration, ExceptionType.class)`: the engine then records the attempt as a transient failure, keeps the transaction parked (`is_paused = 1`), temporarily clears the active `resume_key` in the Event Store (so no phantom callback can be accepted), sets `target_retention_end_time` to the retry duration, and the Retry Subsystem re-invokes the step asynchronously after the given duration has elapsed.
 Any exception that is *not* of the declared type is treated as a `NonRetryableExecutorException` and starts compensation.
-If that happens on a re-invocation, the step's own `doRevert()` runs first, because the earlier dispatch may already have been applied (see xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#non_retryable_after_retry[Compensating the Failing Step]).
+If that happens on a re-invocation, the step's own `doRevert()` runs first, because the earlier dispatch may already have been applied (see xref:sec:orchestrator/executor_architecture.adoc#non_retryable_after_retry[Compensating the Failing Step]).
 * **Await the Broker Acknowledgement**: In the imperative `invoker(...)`, `kafkaTemplate.send(...)` returns a future.
 Wait for it (for example `.get()` or `.join()`) and rethrow a failure as the declared exception type; otherwise a failed send never reaches the lambda and the step stays parked until the wait-state expires.
 * **Duplicates Are Possible, So Forward the `idempotencyKey`**: A re-executed step gets a new Tryout UID and therefore a new `resumeKey`.
@@ -902,7 +902,7 @@ Governs how the execution pattern concludes its work:
 In Pillar 1 (USIP), we explored how an individual step integrates with an external system or database, manages server threads, and commits state to the Event Store.
 In all three execution diagrams (`SYNC-CONTINUOUS`, `SYNC-PAUSED`, and `ASYNC-PAUSED`), the execution pipeline concludes at an abstract box labeled **`[ Destination ]`**.
 
-image::implementations:executor/stacksaga-saga-orchestration-execution-to-navigation-bridge.svg[alt="StackSaga Architectural Bridge - Connecting Execution to Navigation",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/stacksaga-saga-orchestration-execution-to-navigation-bridge.svg[alt="StackSaga Architectural Bridge - Connecting Execution to Navigation",width=100%,opts=interactive,scaledwidth=100%]
 
 === Separation of Concerns: Integration Domain vs. Navigation Domain
 
@@ -974,7 +974,7 @@ Halts forward progression immediately upon an unrecoverable failure and engages 
 
 Routes forward progression directly from the current executor to the next target executor in the distributed workflow.
 
-image::implementations:executor/stacksaga-saga-forward-executor-to-next-executor.svg[alt="StackSaga Saga Forward Navigation - Executor to Next Executor",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/stacksaga-saga-forward-executor-to-next-executor.svg[alt="StackSaga Saga Forward Navigation - Executor to Next Executor",width=100%,opts=interactive,scaledwidth=100%]
 
 ===== Scenario A: Command to Command (Direct Business Mutations)
 
@@ -1098,7 +1098,7 @@ Reduces event store commits and pipeline latency.
 Concludes the entire distributed transaction successfully.
 Once completed, no further forward execution occurs, and the saga reaches a successful terminal state.
 
-image::implementations:executor/stacksaga-saga-forward-executor-to-end-of-lrt.svg[alt="StackSaga Saga Forward Execution - Terminal Completion",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/stacksaga-saga-forward-executor-to-end-of-lrt.svg[alt="StackSaga Saga Forward Execution - Terminal Completion",width=100%,opts=interactive,scaledwidth=100%]
 
 * **Continuous Completion**:
 
@@ -1141,7 +1141,7 @@ public @NonNull ProcessStepManager<OrderDomainEntity> doProcess(...) {
 
 Evaluates domain entity aggregate state at runtime to select the target destination dynamically without requiring external rules engines.
 
-image::implementations:executor/stacksaga-saga-forward-dynamic-branching.svg[alt="StackSaga Saga Forward Navigation - Dynamic Content Branching",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/stacksaga-saga-forward-dynamic-branching.svg[alt="StackSaga Saga Forward Navigation - Dynamic Content Branching",width=100%,opts=interactive,scaledwidth=100%]
 
 [source,java]
 ----
@@ -1182,7 +1182,7 @@ The framework does not require separate branching methods for commands versus qu
 
 An unrecoverable business failure stops forward progress immediately and activates the Reverse Autopilot.
 
-image::implementations:executor/stacksaga-saga-forward-failure-pivot-to-compensation.svg[alt="StackSaga Saga Forward Navigation - Failure Pivot Point",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/stacksaga-saga-forward-failure-pivot-to-compensation.svg[alt="StackSaga Saga Forward Navigation - Failure Pivot Point",width=100%,opts=interactive,scaledwidth=100%]
 
 When an executor throws a `NonRetryableExecutorException`, the framework catches the business failure, records the error event to the event store, halts the forward pipeline, and begins deterministic reverse compensation.
 
@@ -1201,7 +1201,7 @@ if (availableStock < requestedQuantity) {
 
 NOTE: If the failing executor had already been re-executed after a transient failure, an earlier attempt may have been applied by the remote service.
 If the exception is built with `compensateThisStep(true)`, the failing executor's own `doRevert()` runs first, before the reverse unwinding continues.
-See xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#non_retryable_after_retry[Compensating the Failing Step].
+See xref:sec:orchestrator/executor_architecture.adoc#non_retryable_after_retry[Compensating the Failing Step].
 
 '''
 
@@ -1227,7 +1227,7 @@ Instead, StackSaga handles rollback automatically via **Deterministic Reverse Au
 
 The step that failed is normally not part of this chain.
 The exception is a step that failed non-retryably *after being re-executed* with `compensateThisStep(true)`: its own `doRevert()` is the first compensation, because an earlier attempt may have been applied.
-See xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#non_retryable_after_retry[Compensating the Failing Step].
+See xref:sec:orchestrator/executor_architecture.adoc#non_retryable_after_retry[Compensating the Failing Step].
 ====
 
 [IMPORTANT]
@@ -1259,7 +1259,7 @@ Concludes all transaction rollback when the initial root command finishes compen
 
 Unwinds directly to the preceding command's core `doRevert()` when that preceding command has no `@StartPreExecutor` hooks.
 
-image::implementations:executor/stacksaga-saga-compensation-core-revert-to-preceding-core-executor.svg[alt="StackSaga Saga Compensation - Core Revert to Preceding Core Executor",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/stacksaga-saga-compensation-core-revert-to-preceding-core-executor.svg[alt="StackSaga Saga Compensation - Core Revert to Preceding Core Executor",width=100%,opts=interactive,scaledwidth=100%]
 
 * **Continuous Rollback**:
 
@@ -1338,7 +1338,7 @@ public @NonNull RevertStepManager doRevert(...) {
 
 When the preceding command step in history has `@StartPreExecutor` hooks configured, calling `.resumeToNextDefaultExecutor()` automatically unwinds into that command's initial pre-compensation hook.
 
-image::implementations:executor/stacksaga-saga-compensation-core-revert-to-preceding-pre-executor.svg[alt="StackSaga Saga Compensation - Core Revert to Preceding Pre-Executor",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/stacksaga-saga-compensation-core-revert-to-preceding-pre-executor.svg[alt="StackSaga Saga Compensation - Core Revert to Preceding Pre-Executor",width=100%,opts=interactive,scaledwidth=100%]
 
 Developers write the exact same `.resumeToNextDefaultExecutor()` invocation; the StackSaga engine inspects the predecessor's hook metadata and automatically delivers control to the start of the pre-compensation pipeline.
 
@@ -1349,7 +1349,7 @@ Developers write the exact same `.resumeToNextDefaultExecutor()` invocation; the
 
 When the initial command step (root command) of the saga finishes its `doRevert()`, all executed state changes have been compensated and the distributed transaction concludes.
 
-image::implementations:executor/stacksaga-saga-compensation-core-revert-to-end-of-lrt.svg[alt="StackSaga Saga Compensation - Core Revert to End of LRT",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/stacksaga-saga-compensation-core-revert-to-end-of-lrt.svg[alt="StackSaga Saga Compensation - Core Revert to End of LRT",width=100%,opts=interactive,scaledwidth=100%]
 
 The coordinator marks the saga's final status as successfully compensated, completing the transaction lifecycle.
 
@@ -1408,7 +1408,7 @@ Sequentially chains multiple preparatory steps (e.g., releasing mutexes, acquiri
 
 Used when a single preparatory hook (or the terminal hook in a pre-pipeline) completes and transfers control directly to the parent command executor's `doRevert()`.
 
-image::implementations:executor/stacksaga-saga-compensation-pre-executor-to-host-core-revert.svg[alt="StackSaga Saga Compensation - Pre-Executor to Host Core Revert",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/stacksaga-saga-compensation-pre-executor-to-host-core-revert.svg[alt="StackSaga Saga Compensation - Pre-Executor to Host Core Revert",width=100%,opts=interactive,scaledwidth=100%]
 
 *Real-World Example*: Fetching an authorization token from an identity service and storing it in `RevertHintStore` so that `doRevert()` can authenticate with the payment gateway.
 
@@ -1435,7 +1435,7 @@ public class FetchRefundTokenPreExecutor implements PreExecutor<OrderDomainEntit
 }
 ----
 
-NOTE: For full specifications on pre-revert hook ordering and configuration, see xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#pre-executors[PreExecutor in Executor Architecture].
+NOTE: For full specifications on pre-revert hook ordering and configuration, see xref:sec:orchestrator/executor_architecture.adoc#pre-executors[PreExecutor in Executor Architecture].
 
 *Pausable Pre-Rollback*:
 If preparation requires waiting for supervisor approval or an asynchronous token grant, the pre-executor can pause:
@@ -1456,7 +1456,7 @@ return stepManager
 
 Chains multiple preparatory hooks sequentially before the main `doRevert()` begins.
 
-image::implementations:executor/stacksaga-saga-compensation-pre-executor-to-another-pre-executor.svg[alt="StackSaga Saga Compensation - Pre-Executor Chaining to Another Pre-Executor",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/stacksaga-saga-compensation-pre-executor-to-another-pre-executor.svg[alt="StackSaga Saga Compensation - Pre-Executor Chaining to Another Pre-Executor",width=100%,opts=interactive,scaledwidth=100%]
 
 *Real-World Example*: Releasing a distributed lock (`UnlockMutexBeforeExecutor`), followed by fetching a security token (`FetchTokenBeforeExecutor`), before entering `doRevert()`.
 
@@ -1504,7 +1504,7 @@ Concludes all auxiliary post-compensation tasks on the root command, finalizing 
 
 Chains multiple follow-up actions sequentially within the host command's post-compensation pipeline.
 
-image::implementations:executor/stacksaga-saga-compensation-post-executor-to-another-post-executor.svg[alt="StackSaga Saga Compensation - Post-Executor Chaining to Another Post-Executor",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/stacksaga-saga-compensation-post-executor-to-another-post-executor.svg[alt="StackSaga Saga Compensation - Post-Executor Chaining to Another Post-Executor",width=100%,opts=interactive,scaledwidth=100%]
 
 *Real-World Example*: Sending a cancellation email (`SendCancelEmailAfterExecutor`), followed immediately by publishing audit metrics to Datadog (`PublishAuditMetricsAfterExecutor`).
 
@@ -1532,7 +1532,7 @@ public class SendCancelEmailPostExecutor implements PostExecutor<OrderDomainEnti
 }
 ----
 
-NOTE: For full specifications on post-revert hook ordering and configuration, see xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#post-executors[PostExecutor in Executor Architecture].
+NOTE: For full specifications on post-revert hook ordering and configuration, see xref:sec:orchestrator/executor_architecture.adoc#post-executors[PostExecutor in Executor Architecture].
 
 '''
 
@@ -1541,7 +1541,7 @@ NOTE: For full specifications on post-revert hook ordering and configuration, se
 
 The terminal post-hook in a command's post-pipeline finishes auxiliary work and hands execution back to the engine to unwind into the preceding command's core `doRevert()`.
 
-image::implementations:executor/stacksaga-saga-compensation-post-executor-to-preceding-core-executor.svg[alt="StackSaga Saga Compensation - Post-Executor to Preceding Core Executor",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/stacksaga-saga-compensation-post-executor-to-preceding-core-executor.svg[alt="StackSaga Saga Compensation - Post-Executor to Preceding Core Executor",width=100%,opts=interactive,scaledwidth=100%]
 
 [source,java]
 ----
@@ -1565,7 +1565,7 @@ public @NonNull PostStepManager<OrderDomainEntity, PaymentCommandExecutor> doRev
 
 When the preceding command in history has `@StartPreExecutor` hooks configured, calling `.toNextDefaultExecutor()` from the terminal post-hook automatically hands off into that predecessor's initial pre-compensation hook.
 
-image::implementations:executor/stacksaga-saga-compensation-post-executor-to-preceding-pre-executor.svg[alt="StackSaga Saga Compensation - Post-Executor to Preceding Pre-Executor",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/stacksaga-saga-compensation-post-executor-to-preceding-pre-executor.svg[alt="StackSaga Saga Compensation - Post-Executor to Preceding Pre-Executor",width=100%,opts=interactive,scaledwidth=100%]
 
 '''
 
@@ -1574,7 +1574,7 @@ image::implementations:executor/stacksaga-saga-compensation-post-executor-to-pre
 
 When the terminal post-hook of the root command finishes, all compensation for the entire saga concludes.
 
-image::implementations:executor/stacksaga-saga-compensation-post-executor-to-end-of-compensation.svg[alt="StackSaga Saga Compensation - Post-Executor to End of Compensation",width=100%,opts=interactive,scaledwidth=100%]
+image::sec:executor/stacksaga-saga-compensation-post-executor-to-end-of-compensation.svg[alt="StackSaga Saga Compensation - Post-Executor to End of Compensation",width=100%,opts=interactive,scaledwidth=100%]
 
 [source,java]
 ----

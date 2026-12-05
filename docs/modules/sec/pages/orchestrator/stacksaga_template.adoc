@@ -1,6 +1,7 @@
 :description: Beginner-friendly reference guide for SagaTemplate and transaction event listeners in StackSaga — starting, configuring, and resuming sagas, choosing fireAndForget vs. fireAndWait, non-blocking CompletableFuture and reactive APIs, real-time event listeners, and on-demand state queries.
 :keywords: StackSaga, SagaTemplate, fireAndWait, executeReactive, executeAsFuture, TransactionRunResult, TransactionRunOutcome, backpressure, concurrency control, configure, transactionLifetime, defaultRestoreOnCrashDelay, withoutIdempotency, idempotentOnTransactionId, transaction idempotency key, EventStoreOptions, CassandraOptions, resume, resumeKey, retentionDuration, idempotencyKey, pausable LRT, callback webhook, fireAndForget, getCurrentState, fetch, fetchReactive, fetchAsFuture, TransactionState, TransactionEventListener, ReactiveTransactionEventListener, synchronous orchestrator
 :page-priority: 0.7
+:page-aliases: implementations:orchestrator/stacksaga_template.adoc, implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc
 
 = SagaTemplate and Event Listeners
 
@@ -90,11 +91,11 @@ public class PlaceOrderHandler {
 }
 ----
 
-<1> Inject `SagaTemplate` typed with your `@SagaDomainEntity` class (see xref:stacksaga-sync/orchestrator/domain-entity.adoc#creating_custom_domain_entity[Domain Entity Guide]).
+<1> Inject `SagaTemplate` typed with your `@SagaDomainEntity` class (see xref:orchestrator/domain-entity.adoc#creating_custom_domain_entity[Domain Entity Guide]).
 <2> `init(...)` accepts a `Supplier` that creates your initial `DomainEntity`. StackSaga automatically generates and assigns the `transactionId`.
 <3> `configure(...)` sets mandatory transaction-level rules (covered in detail in xref:#configuring-transactions[Configuring the Transaction] below).
 <4> `peek(...)` is optional—use it to log or inspect the entity after its `transactionId` is assigned.
-<5> `startWith(...)` names the first xref:stacksaga-sync/orchestrator/executor_architecture.adoc[executor] in your saga.
+<5> `startWith(...)` names the first xref:orchestrator/executor_architecture.adoc[executor] in your saga.
 <6> `fireAndForget()` tells the engine to run the saga in the background after initialization.
 <7> `execute()` blocks the calling thread only until initialization succeeds, then returns the `transactionId`. Note that each `init(...)` chain represents one transaction and can be executed only once.
 
@@ -201,7 +202,7 @@ The lifetime sets an upper limit—measured from when the transaction starts—f
 * Any late `resume(...)` requests are rejected.
 * Incomplete transactions are marked as xref:retry-ring-coordinator:disabled-and-terminated-transaction.adoc#transaction-lifetime[disabled transactions] so broken workflows do not retry forever.
 
-*How to choose a value:* Add up your longest expected executor wait states (xref:stacksaga-sync/orchestrator/executor_architecture.adoc#step-manager-navigation-reference[`stepManager...pauseUntilResume(...)`]), any expected downstream outage window, and a comfortable safety margin. For example, if a payment callback can take 15 minutes and an outage could last a couple of hours, `Duration.ofHours(24)` gives plenty of room.
+*How to choose a value:* Add up your longest expected executor wait states (xref:orchestrator/executor_architecture.adoc#step-manager-navigation-reference[`stepManager...pauseUntilResume(...)`]), any expected downstream outage window, and a comfortable safety margin. For example, if a payment callback can take 15 minutes and an outage could last a couple of hours, `Duration.ofHours(24)` gives plenty of room.
 
 [[default-restore-on-crash-delay]]
 ==== 2. Restore-on-Crash Delay: `defaultRestoreOnCrashDelay(Duration)`
@@ -211,7 +212,7 @@ If an orchestrator pod dies suddenly (`kill -9`, OOM, power loss), nothing marks
 * *Too short:* A legitimately slow step might be restored while it is still running (safe because of step idempotency, but extra work).
 * *Too long:* After a real crash, recovery takes longer to kick in.
 
-Individual failing steps can override this delay using `reexposeOnUnexpectedCrash(Duration)` (see xref:stacksaga-sync/orchestrator/executor_architecture.adoc#building-non-retryable-exception[Building a Non-Retryable Exception]). For how restores differ from retries, see xref:retry-ring-coordinator:transaction-retrying-with-retry-coordinator.adoc#retry-vs-restore[Retry vs. Restore].
+Individual failing steps can override this delay using `reexposeOnUnexpectedCrash(Duration)` (see xref:orchestrator/executor_architecture.adoc#building-non-retryable-exception[Building a Non-Retryable Exception]). For how restores differ from retries, see xref:retry-ring-coordinator:transaction-retrying-with-retry-coordinator.adoc#retry-vs-restore[Retry vs. Restore].
 
 [[transaction-idempotency]]
 ==== 3. Transaction Idempotency
@@ -291,14 +292,14 @@ Why does StackSaga use **two** different idempotency keys? Because duplicates ca
 
 | *Who provides it*
 | You, inside `configure(...)`.
-| StackSaga generates it automatically per step (see xref:stacksaga-sync/orchestrator/domain-entity.adoc#generateIdempotencyKey[`generateIdempotencyKey`]).
+| StackSaga generates it automatically per step (see xref:orchestrator/domain-entity.adoc#generateIdempotencyKey[`generateIdempotencyKey`]).
 
 | *Who checks it*
 | The StackSaga Event Store when the saga is admitted.
 | The downstream service you call (via headers, message keys, or unique constraints).
 |===
 
-TIP: New to executor-level idempotency? Read xref:stacksaga-sync/orchestrator/executor_architecture.adoc#rule-idempotent-execution[Executor Rule 2: Every Execution Must Be Idempotent] to see how executors forward `context.idempotencyKey()` downstream, and xref:foundations:idempotency.adoc#lrt-idempotency[Atomic Transactions & Idempotency] for the full conceptual foundation.
+TIP: New to executor-level idempotency? Read xref:orchestrator/executor_architecture.adoc#rule-idempotent-execution[Executor Rule 2: Every Execution Must Be Idempotent] to see how executors forward `context.idempotencyKey()` downstream, and xref:foundations:idempotency.adoc#lrt-idempotency[Atomic Transactions & Idempotency] for the full conceptual foundation.
 
 [[event-store-options]]
 ==== 4. Event-Store Specific Options: `with(...)`
@@ -379,7 +380,7 @@ If a queue consumer calls `fireAndForget()`, it acknowledges each message immedi
 ==== What Is a "Run Segment" and `TransactionRunOutcome`?
 
 A **run segment** is one continuous stretch of work driven by the StackSaga engine—from initialization (or resumption) until the engine stops driving it.
-**Crucially, time spent paused by an executor (xref:stacksaga-sync/orchestrator/executor_architecture.adoc#step-manager-navigation-reference[`stepManager...pauseUntilResume(...)`]) or waiting for an async retry does not hold `fireAndWait()`.** The wait ends as soon as the saga parks or finishes:
+**Crucially, time spent paused by an executor (xref:orchestrator/executor_architecture.adoc#step-manager-navigation-reference[`stepManager...pauseUntilResume(...)`]) or waiting for an async retry does not hold `fireAndWait()`.** The wait ends as soon as the saga parks or finishes:
 
 [cols="2,5",options="header"]
 |===
@@ -523,11 +524,11 @@ StackSaga never buffers or caps submissions internally. Instead, `fireAndWait()`
 [[resuming-paused-transactions-pausable-lrt]]
 === How Pausing and Resuming Work
 
-In a xref:stacksaga-sync/index.adoc#pausable-lrt[Pausable Long-Running Transaction], a **Saga Executor** intentionally pauses forward execution (`doProcess`) or compensation (`doRevert`) using its xref:stacksaga-sync/orchestrator/executor_architecture.adoc#step-manager-navigation-reference[`stepManager.pauseUntilResume(duration)`] builder (see the xref:stacksaga-sync/orchestrator/executor_architecture.adoc[Saga Executors Guide] if you have not built an executor yet). At that point:
+In a xref:index.adoc#pausable-lrt[Pausable Long-Running Transaction], a **Saga Executor** intentionally pauses forward execution (`doProcess`) or compensation (`doRevert`) using its xref:orchestrator/executor_architecture.adoc#step-manager-navigation-reference[`stepManager.pauseUntilResume(duration)`] builder (see the xref:orchestrator/executor_architecture.adoc[Saga Executors Guide] if you have not built an executor yet). At that point:
 
 * The `DomainEntity` state is saved to the Event Store.
 * Worker threads and database connections are released immediately.
-* The executor retrieves its unique correlation token via xref:stacksaga-sync/orchestrator/executor_architecture.adoc#step-manager-navigation-reference[`stepManager.getResumeKey()`] and passes it to the external system (gateway, webhook, or broker).
+* The executor retrieves its unique correlation token via xref:orchestrator/executor_architecture.adoc#step-manager-navigation-reference[`stepManager.getResumeKey()`] and passes it to the external system (gateway, webhook, or broker).
 
 When the external system finishes, you wake up the saga using `sagaTemplate.resume(resumeKey, retentionDuration)`.
 
@@ -543,7 +544,7 @@ When the external system finishes, you wake up the saga using `sagaTemplate.resu
 
 `sagaTemplate.resume(resumeKey, retentionDuration)` mirrors the exact same `fireAndForget()` and `fireAndWait()` pattern as `init(...)`:
 
-* **`resumeKey`** (`String`): The correlation key from xref:stacksaga-sync/orchestrator/executor_architecture.adoc#step-manager-navigation-reference[`stepManager.getResumeKey()`].
+* **`resumeKey`** (`String`): The correlation key from xref:orchestrator/executor_architecture.adoc#step-manager-navigation-reference[`stepManager.getResumeKey()`].
 * **`retentionDuration`** (`Duration`): How long to shield the resumed transaction from crash-recovery workers while it executes (e.g., `Duration.ofMinutes(15)`).
 
 [source,java]
@@ -591,7 +592,7 @@ TIP: For a complete architectural guide on using queue-based load leveling (for 
 You always call the exact same `sagaTemplate.resume(...)` API whether the saga paused during forward execution (`doProcess`) or during rollback (`doRevert`):
 
 * **If paused in forward flow:** The SEC restores the domain snapshot and invokes the designated `NextExecutor.doProcess(...)` with your xref:#resume-context-contract[`ResumeContext`].
-* **If paused in compensation flow:** The SEC re-invokes the paused `CommandExecutor.doRevert(...)` with your xref:#resume-context-contract[`ResumeContext`] (see xref:stacksaga-sync/orchestrator/executor_architecture.adoc#pausable-compensation[Pausable Compensation]).
+* **If paused in compensation flow:** The SEC re-invokes the paused `CommandExecutor.doRevert(...)` with your xref:#resume-context-contract[`ResumeContext`] (see xref:orchestrator/executor_architecture.adoc#pausable-compensation[Pausable Compensation]).
 
 [[callback-controller-pattern]]
 === Webhook & Callback Controller Examples
@@ -670,9 +671,9 @@ public class ReactiveOrderCallbackController {
 
 `ResumeContext` (`org.stacksaga.api.ResumeContext`) safely carries external callback data into your executors:
 
-* **Key-Value Store:** Implements `Map<String, String>` and `Serializable`. Inside an executor, read values safely via xref:stacksaga-sync/orchestrator/executor_architecture.adoc#method-signatures[`context.resumeContext()`] (for example, `context.resumeContext().get("refundStatus").orElse("FAILED")`).
+* **Key-Value Store:** Implements `Map<String, String>` and `Serializable`. Inside an executor, read values safely via xref:orchestrator/executor_architecture.adoc#method-signatures[`context.resumeContext()`] (for example, `context.resumeContext().get("refundStatus").orElse("FAILED")`).
 * **Read-Only Inside Executors:** Once delivered to `doProcess` or `doRevert`, `ResumeContext` is immutable (`put`, `remove`, `clear` throw `UnsupportedOperationException`).
-* **Audited in Event Store:** Every callback payload is serialized and stored in the Event Store for traceability. See xref:stacksaga-sync/index.adoc#resume-context-concept[Decoupling External Callback Payloads].
+* **Audited in Event Store:** Every callback payload is serialized and stored in the Event Store for traceability. See xref:index.adoc#resume-context-concept[Decoupling External Callback Payloads].
 
 [[pausable-lrt-timeout-reexecution]]
 === What Happens If No Callback Arrives (Timeout Re-Execution)
@@ -721,7 +722,7 @@ For each committed state transition, event listeners execute with **at-most-once
 3. **Swallowed Listener Errors (No Retry):** If `onStateChanged` throws an exception (or returns an error `Mono`), StackSaga logs the error and continues the saga without retrying the listener—so a faulty listener never aborts a transaction, but the notification is lost.
 4. **Timeout Re-Executions (New Transition, New Trigger):** While each single state-commit event triggers the listener at most once, if a paused executor times out and re-executes, that new transition invokes `onStateChanged` again.
 
-**Rule of Thumb:** Treat listeners as **at-most-once, best-effort** hooks strictly for ephemeral observations (UI progress, metrics, logs). If an action *must* run reliably even across crashes (invoices, emails, audit records), model it as a formal xref:stacksaga-sync/orchestrator/executor_architecture.adoc#query-executors[`QueryExecutor`] (or `CommandExecutor` if it needs rollback).
+**Rule of Thumb:** Treat listeners as **at-most-once, best-effort** hooks strictly for ephemeral observations (UI progress, metrics, logs). If an action *must* run reliably even across crashes (invoices, emails, audit records), model it as a formal xref:orchestrator/executor_architecture.adoc#query-executors[`QueryExecutor`] (or `CommandExecutor` if it needs rollback).
 
 .Developer Decision Matrix: Where Should Your Logic Live?
 [cols="2,2,1,2,1",options="header"]
@@ -735,13 +736,13 @@ For each committed state transition, event listeners execute with **at-most-once
 | ❌ Not a span
 
 | Invoices, receipts, audit logs, read-model sync
-| xref:stacksaga-sync/orchestrator/executor_architecture.adoc#query-executors[`QueryExecutor`]
+| xref:orchestrator/executor_architecture.adoc#query-executors[`QueryExecutor`]
 | ✔ Yes (Re-invokable)
 | **Automatically skipped** (xref:ROOT:unified-saga-patterns.adoc#usnp-query-pruning[Query Pruning])
 | ✔ Full span
 
 | Charging cards, inventory locks, state-changing commands
-| xref:stacksaga-sync/orchestrator/executor_architecture.adoc#command-executors[`CommandExecutor`]
+| xref:orchestrator/executor_architecture.adoc#command-executors[`CommandExecutor`]
 | ✔ Yes (Re-invokable)
 | Runs `doRevert()` in reverse LIFO order
 | ✔ Full span
@@ -766,7 +767,7 @@ public class PlaceOrderEventListener implements TransactionEventListener<OrderDo
 }
 ----
 
-NOTE: Blocking listeners run on `blockingExecutionScheduler`, keeping the core reactive threads free. Tune it via `stacksaga.scheduler.blocking-execution.*` in xref:stacksaga-sync/orchestrator/properties.adoc[Configuration Properties].
+NOTE: Blocking listeners run on `blockingExecutionScheduler`, keeping the core reactive threads free. Tune it via `stacksaga.scheduler.blocking-execution.*` in xref:orchestrator/properties.adoc[Configuration Properties].
 
 ==== `ReactiveTransactionEventListener` (Non-Blocking)
 
@@ -823,7 +824,7 @@ To understand how step statuses evolve across continuous and pausable execution 
 [[recommended-handler-pattern]]
 == Part 4: Putting It Together — Recommended Handler Pattern
 
-In practice, keep your controller thin and group `init`, `getCurrentState`, and `onStateChanged` inside a dedicated Spring `Handler` component (the **H** in xref:stacksaga-sync/orchestrator/Saga-CHES-architecture.adoc[CHES & D Architecture]).
+In practice, keep your controller thin and group `init`, `getCurrentState`, and `onStateChanged` inside a dedicated Spring `Handler` component (the **H** in xref:orchestrator/Saga-CHES-architecture.adoc[CHES & D Architecture]).
 
 === Imperative Handler Pattern
 
@@ -920,9 +921,9 @@ public class ReactivePlaceOrderHandler implements ReactiveTransactionEventListen
 
 === Q1: Can a paused executor (`doProcess()` or `doRevert()`) run again even after it succeeded?
 
-*Yes.* When an executor enters a wait state via xref:stacksaga-sync/orchestrator/executor_architecture.adoc#step-manager-navigation-reference[`stepManager.pauseUntilResume(duration)`], its initial execution succeeds and parks as `PAUSED`. If no callback arrives before `duration` expires, the xref:retry-ring-coordinator:transaction-retrying-with-retry-coordinator.adoc#retry-node[Retry Subsystem] re-invokes that same paused executor so it can check status or retry the external call.
+*Yes.* When an executor enters a wait state via xref:orchestrator/executor_architecture.adoc#step-manager-navigation-reference[`stepManager.pauseUntilResume(duration)`], its initial execution succeeds and parks as `PAUSED`. If no callback arrives before `duration` expires, the xref:retry-ring-coordinator:transaction-retrying-with-retry-coordinator.adoc#retry-node[Retry Subsystem] re-invokes that same paused executor so it can check status or retry the external call.
 
-*Takeaway:* Always make pausable executors idempotent. If re-execution fails permanently with `compensateThisStep(true)`, its own `doRevert()` runs first (see xref:stacksaga-sync/orchestrator/executor_architecture.adoc#non_retryable_after_retry[Compensating the Failing Step]).
+*Takeaway:* Always make pausable executors idempotent. If re-execution fails permanently with `compensateThisStep(true)`, its own `doRevert()` runs first (see xref:orchestrator/executor_architecture.adoc#non_retryable_after_retry[Compensating the Failing Step]).
 
 === Q2: What happens if a callback arrives after the wait-state timeout expires?
 
@@ -932,7 +933,7 @@ Once the timeout expires, the Retry Subsystem issues a new Tryout UID and a new 
 
 === Q3: Why do uncommitted `DomainEntity` changes disappear on timeout re-execution?
 
-StackSaga uses Event Sourcing. If a paused step times out, uncommitted in-memory edits from that tryout are discarded and the `DomainEntity` is reconstructed cleanly from the Event Store checkpoint prior to that executor (see xref:stacksaga-sync/index.adoc#pristine-state-restoration[Pristine State Restoration]).
+StackSaga uses Event Sourcing. If a paused step times out, uncommitted in-memory edits from that tryout are discarded and the `DomainEntity` is reconstructed cleanly from the Event Store checkpoint prior to that executor (see xref:index.adoc#pristine-state-restoration[Pristine State Restoration]).
 
 === Q4: Can `doRevert()` throw `NonRetryableExecutorException`?
 

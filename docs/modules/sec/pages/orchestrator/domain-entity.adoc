@@ -3,6 +3,7 @@
 :domain-entity-scan-prop: stacksaga.domain-entity-scan
 :template-class: SagaTemplate
 :page-priority: 0.7
+:page-aliases: implementations:orchestrator/domain-entity.adoc, implementations:stacksaga-sync/orchestrator/domain-entity.adoc
 
 = Domain Entity and Event Sourcing
 
@@ -85,7 +86,7 @@ sagaTemplate.init(() -> orderDomainEntity)
     .execute();
 ----
 +
-The transaction-level settings in `configure(...)` are explained in xref:stacksaga-sync/orchestrator/stacksaga_template.adoc#configuring-transactions[Configuring the Transaction].
+The transaction-level settings in `configure(...)` are explained in xref:orchestrator/stacksaga_template.adoc#configuring-transactions[Configuring the Transaction].
 . **Baseline Event Persistence**: Before invoking the first executor, the orchestration engine serializes the entity and commits the initial snapshot (Version 0) to the Event Store, tagging the transaction with status `STARTED`.
 
 === Phase 2: Progressive Evolution & Forward Mutation
@@ -135,7 +136,7 @@ The saga lifecycle terminates in one of two deterministic states:
 
 The following architectural diagram illustrates the complete step-by-step lifecycle and state progression of `OrderDomainEntity` during a place-order transaction:
 
-image:implementations:aggregator/stacksaga-diagram-aggregator-state.svg[alt="StackSaga Domain-Entity State Transition Architecture",width=100%]
+image:sec:aggregator/stacksaga-diagram-aggregator-state.svg[alt="StackSaga Domain-Entity State Transition Architecture",width=100%]
 
 === Understanding the Diagram Layout
 
@@ -310,7 +311,7 @@ Two different custom domain-entity classes cannot declare the same `name`.
 The `name` attribute in `@SagaDomainEntity(name = "...")` acts as the immutable logical contract between your application code and the StackSaga engine across all event-store backends. **Once transactions have been admitted or persisted, changing this name causes critical operational failures:**
 
 1. **Permanent Failure of In-Flight Transaction Recovery & Resumption**:
-   * Every active, paused (xref:stacksaga-sync/index.adoc#pausable-lrt[Pausable LRT]), or crashed transaction in the Event Store stores the logical `domain_entity_name`.
+   * Every active, paused (xref:index.adoc#pausable-lrt[Pausable LRT]), or crashed transaction in the Event Store stores the logical `domain_entity_name`.
    * When the recovery engine restores transactions after node crashes, or when an external service calls `sagaTemplate.resume(resumeKey)` to wake a paused saga, the engine resolves the domain entity Java class by matching this registered name.
    * If the name has been changed in code, the engine throws `DomainEntityNameNotFoundException` (error code `SS_1007`), causing in-flight and paused transactions to become permanently unrecoverable and stalled.
 
@@ -757,7 +758,7 @@ If the schema or property set of your custom `DomainEntity` class changes, the v
 When new properties are added to the custom `DomainEntity`, increment the version.
 Adding fields leads to *Up-Casting* during transaction replays, where older snapshots from the Event Store are cast into the newer schema definition containing the additional fields.
 +
-image:implementations:aggregator/stacksaga-diagram-aggregator-change-add-new-data.drawio.svg[alt="StackSaga Domain-Entity change - add new data",width=70%]
+image:sec:aggregator/stacksaga-diagram-aggregator-change-add-new-data.drawio.svg[alt="StackSaga Domain-Entity change - add new data",width=70%]
 
 [[removing_existing_data]]
 * **Removing Existing Data (Down-Casting Trigger)**:
@@ -765,7 +766,7 @@ image:implementations:aggregator/stacksaga-diagram-aggregator-change-add-new-dat
 When obsolete fields are deleted from the custom `DomainEntity`, increment the version.
 Removing fields triggers *Down-Casting* during transaction replays, where historical snapshots in the Event Store still contain properties no longer defined in the current Java class.
 +
-image:implementations:aggregator/stacksaga-diagram-aggregator-change-remove-data.drawio.svg[alt="StackSaga Domain-Entity change - remove data",width=70%]
+image:sec:aggregator/stacksaga-diagram-aggregator-change-remove-data.drawio.svg[alt="StackSaga Domain-Entity change - remove data",width=70%]
 
 [[executor_changing]]
 ==== 2. Executor Modifications
@@ -778,7 +779,7 @@ Even when the `DomainEntity` class fields remain untouched, changes to the workf
 If you modify the internal business logic of an existing executor (such as altering external API payloads or changing downstream validation criteria), determine whether the modification should apply to pending historical transactions waiting to be retried.
 Incrementing the version allows your executors to branch conditionally based on `domainEntity.getRealVersionAsString()` to apply legacy handling for in-flight transactions while executing new logic for fresh transactions.
 +
-image:implementations:aggregator/stacksaga-diagram-executor-change.drawio.svg[alt="StackSaga executor modification",width=70%]
+image:sec:aggregator/stacksaga-diagram-executor-change.drawio.svg[alt="StackSaga executor modification",width=70%]
 
 [[changing_executors_count]]
 * **Changing Executor Count**:
@@ -789,13 +790,13 @@ Altering the number of executors in a saga workflow alters the execution graph:
 ** **Adding New Executors**:
 When an additional step (such as `command-executor-4`) is introduced into the sequence, increment the domain-entity version.
 +
-image:implementations:aggregator/stacksaga-diagram-executor-adding.drawio.svg[alt="StackSaga adding new executor",width=70%]
+image:sec:aggregator/stacksaga-diagram-executor-adding.drawio.svg[alt="StackSaga adding new executor",width=70%]
 
 [[removing_existing_executor]]
 ** **Removing Existing Executors**:
 Removing an executor from the workflow sequence requires an updated version.
 +
-image:implementations:aggregator/stacksaga-diagram-executor-removing.drawio.svg[alt="StackSaga removing executor",width=70%]
+image:sec:aggregator/stacksaga-diagram-executor-removing.drawio.svg[alt="StackSaga removing executor",width=70%]
 
 [IMPORTANT]
 ====
@@ -830,7 +831,7 @@ In an event-sourced architecture, pending or failed events from prior applicatio
 When the Saga Execution Coordinator (SEC) recovers these transactions, it must reconstruct a live Java `DomainEntity` instance from the older serialized JSON binary payload:
 
 .Event rebuilding by the engine for transaction retrying
-image:implementations:aggregator/stacksaga-diagram-event-rebuiding.drawio.svg[alt="StackSaga diagram event rebuilding",width=70%]
+image:sec:aggregator/stacksaga-diagram-event-rebuiding.drawio.svg[alt="StackSaga diagram event rebuilding",width=70%]
 
 This deserialization, mapping, and conversion process is called **Domain-Entity Version Casting**.
 
@@ -854,7 +855,7 @@ Depending on how the Domain-Entity state structure evolves, version casting fall
 Up-Casting occurs when the current application version has **more attributes** than the historical event snapshot stored in the Event Store.
 For example, the legacy event was persisted with 3 fields, while the current domain-entity class defines 4 or more fields:
 
-image:implementations:aggregator/Architecture-Stacksaga-aggregator-oriented-up-casting-view.drawio.svg[alt="StackSaga Domain-Entity version up-casting",width=100%]
+image:sec:aggregator/Architecture-Stacksaga-aggregator-oriented-up-casting-view.drawio.svg[alt="StackSaga Domain-Entity version up-casting",width=100%]
 
 *Handling Up-Casting in StackSaga:*
 StackSaga handles Up-Casting automatically.
@@ -866,7 +867,7 @@ Developers do not need to write custom conversion logic for Up-Casting.
 
 Down-Casting occurs when the current application version has **fewer attributes** than the historical event snapshot stored in the Event Store (e.g., obsolete properties were deleted from the Java class):
 
-image:implementations:aggregator/Architecture-Stacksaga-aggregator-oriented-down-casting-view.drawio.svg[alt="StackSaga Domain-Entity version down-casting",width=100%]
+image:sec:aggregator/Architecture-Stacksaga-aggregator-oriented-down-casting-view.drawio.svg[alt="StackSaga Domain-Entity version down-casting",width=100%]
 
 When older events containing legacy fields are deserialized into the new class, standard deserializers either fail on unknown properties or discard the unrecognized data.
 In saga orchestrations, silently dropping this data is perilous because pending executors or compensations may still require those legacy values to complete their tasks.
