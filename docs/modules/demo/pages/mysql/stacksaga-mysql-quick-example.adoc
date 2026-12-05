@@ -17,17 +17,17 @@ We start with a minimal implementation featuring automated continuous execution,
 Before implementing code, it is important to recognize that **StackSaga has only ONE unified orchestration coordinator**: the **StackSaga Execution Coordinator (SEC)** provided by `stacksaga-spring-boot-starter`.
 
 There are no separate "Continuous engines" or "Pausable engines", and no application-level mode switches.
-The framework treats **Continuous (STP)**, **Pausable (Wait-State / HITL)**, and **Mixed-Style** execution as standard architectural patterns governed by the xref:implementations:stacksaga-sync/orchestrator/unified-saga-patterns.adoc[Unified Saga Model (USM)].
+The framework treats **Continuous (STP)**, **Pausable (Wait-State / HITL)**, and **Mixed-Style** execution as standard architectural patterns governed by the xref:ROOT:unified-saga-patterns.adoc[Unified Saga Model (USM)].
 ====
 
 Depending on your business requirements, you can structure any saga in three ways (see xref:ROOT:lrt-transaction-models.adoc[Long-Running Transaction Models: Continuous vs Pausable]):
 
 1. **Purely Continuous Long-Running Transactions (Continuous LRT / STP)**:
-* Every step in the workflow executes straight-through without intentional pauses by returning `.asSync().noPause().toNextExecutor(...)` (following xref:implementations:stacksaga-sync/orchestrator/unified-saga-patterns.adoc#usip-pattern-1-direct-synchronous[USIP Pattern 1: Direct Synchronous Integration]).
+* Every step in the workflow executes straight-through without intentional pauses by returning `.asSync().noPause().toNextExecutor(...)` (following xref:ROOT:unified-saga-patterns.adoc#usip-pattern-1-direct-synchronous[USIP Pattern 1: Direct Synchronous Integration]).
 * Best for fast, fully-automated microservice operations (e.g. internal API calls, database writes, validation checks) completing end-to-end in milliseconds.
 
 2. **Purely Pausable Long-Running Transactions (Pausable LRT / HITL)**:
-* Business steps intentionally pause execution by returning `.asSync().pauseUntilResume(duration)` (following xref:implementations:stacksaga-sync/orchestrator/unified-saga-patterns.adoc#usip-pattern-2-correlated-park-resume[USIP Pattern 2: Correlated Park-and-Resume]).
+* Business steps intentionally pause execution by returning `.asSync().pauseUntilResume(duration)` (following xref:ROOT:unified-saga-patterns.adoc#usip-pattern-2-correlated-park-resume[USIP Pattern 2: Correlated Park-and-Resume]).
 * The SEC safely commits state to the Event Store and **releases 100% of CPU worker threads and database connections** while the transaction sleeps ("Park and Wait").
 * Resumed only when an external trigger (such as a customer webhook, KYC verification, or manager sign-off) invokes xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc#resuming-paused-transactions[`sagaTemplate.resume(resumeKey, retentionDuration)`].
 
@@ -84,11 +84,11 @@ If any step fails (or if the payment provider sends a declined callback), StackS
 [[step-architecture-rationale]]
 === Architectural Rationale: Why Each Step Uses Its Respective Model
 
-Selecting between `QueryExecutor` vs `CommandExecutor` and Continuous Straight-Through (`.noPause()`) vs Pausable Wait-State (`.pauseUntilResume(...)`) is a deliberate architectural choice defined by the xref:implementations:stacksaga-sync/orchestrator/unified-saga-patterns.adoc[Unified Saga Model (USM)]. Understanding the rationale behind each choice ensures you make optimal design decisions in your production microservices:
+Selecting between `QueryExecutor` vs `CommandExecutor` and Continuous Straight-Through (`.noPause()`) vs Pausable Wait-State (`.pauseUntilResume(...)`) is a deliberate architectural choice defined by the xref:ROOT:unified-saga-patterns.adoc[Unified Saga Model (USM)]. Understanding the rationale behind each choice ensures you make optimal design decisions in your production microservices:
 
 * **Step 1 (`ValidateUserExecutor`): `QueryExecutor` with Continuous STP**
 ** *Why Query?* Validating customer purchasing standing against the User Service is purely read-only—it produces zero state mutations or side effects in downstream systems. By implementing xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#query-executors[`QueryExecutor`] rather than `CommandExecutor`, StackSaga's reverse autopilot automatically skips and prunes this step during rollback. No compensation method is required, eliminating unnecessary reverse network calls.
-** *Why Continuous STP (`.noPause()`)?* Internal user validation completes in milliseconds. There is no human wait or asynchronous redirect; therefore, it adheres to xref:implementations:stacksaga-sync/orchestrator/unified-saga-patterns.adoc#usip-pattern-1-direct-synchronous[USIP Pattern 1: Direct Synchronous Integration] to advance immediately to the next step.
+** *Why Continuous STP (`.noPause()`)?* Internal user validation completes in milliseconds. There is no human wait or asynchronous redirect; therefore, it adheres to xref:ROOT:unified-saga-patterns.adoc#usip-pattern-1-direct-synchronous[USIP Pattern 1: Direct Synchronous Integration] to advance immediately to the next step.
 
 * **Step 2 (`ReserveOrderExecutor`): `CommandExecutor` with Continuous STP**
 ** *Why Command?* Reserving product inventory in the Warehouse Service mutates distributed state by locking physical or virtual stock. Because it creates real-world business side effects, it must implement xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#command-executors[`CommandExecutor`] with a matching `doRevert()` method. If a downstream step (such as payment) fails, the SEC invokes `doRevert()` to release the reserved stock back to the warehouse.
@@ -96,7 +96,7 @@ Selecting between `QueryExecutor` vs `CommandExecutor` and Continuous Straight-T
 
 * **Step 3 (`InitiatePaymentExecutor`): `CommandExecutor` with Pausable LRT Wait-State**
 ** *Why Command?* Creating a checkout session with an external payment gateway establishes an active payment intent. If later steps fail, `doRevert()` voids or cancels that session with the payment provider.
-** *Why Pausable Wait-State (`.pauseUntilResume(...)`)?* The customer must be redirected to a third-party payment portal (or complete 3D-Secure SMS/banking authentication). Because human interaction takes an unpredictable amount of time (seconds to minutes), keeping an HTTP connection open or blocking an operating system worker thread would quickly starve the server thread pool and crash the application under load. By returning `.pauseUntilResume(Duration.ofMinutes(15))`, the SEC persists the transaction state into MySQL, generates a unique correlation key via `stepManager.getResumeKey()`, and **completely terminates in-memory execution—freeing 100% of CPU threads and database connections** ("Park and Wait" under xref:implementations:stacksaga-sync/orchestrator/unified-saga-patterns.adoc#usip-pattern-2-correlated-park-resume[USIP Pattern 2: Correlated Park-and-Resume]).
+** *Why Pausable Wait-State (`.pauseUntilResume(...)`)?* The customer must be redirected to a third-party payment portal (or complete 3D-Secure SMS/banking authentication). Because human interaction takes an unpredictable amount of time (seconds to minutes), keeping an HTTP connection open or blocking an operating system worker thread would quickly starve the server thread pool and crash the application under load. By returning `.pauseUntilResume(Duration.ofMinutes(15))`, the SEC persists the transaction state into MySQL, generates a unique correlation key via `stepManager.getResumeKey()`, and **completely terminates in-memory execution—freeing 100% of CPU threads and database connections** ("Park and Wait" under xref:ROOT:unified-saga-patterns.adoc#usip-pattern-2-correlated-park-resume[USIP Pattern 2: Correlated Park-and-Resume]).
 ** *The Critical Risk of Pattern 2 & When to Avoid It*:
 +
 [IMPORTANT]
@@ -111,12 +111,12 @@ This order introduces a dangerous race condition in high-throughput or asynchron
 
 **Why it is completely safe here:** For customer payment redirects, 3D-Secure authentication, and human-in-the-loop (HITL) approvals, human physical actions inherently take seconds or minutes, vastly outpacing the 2–5ms MySQL commit.
 
-**When you must NOT use Pattern 2:** If you are dispatching messages over Apache Kafka, RabbitMQ, or invoking sub-millisecond fire-and-forget APIs where callbacks can return immediately, you must instead use **xref:implementations:stacksaga-sync/orchestrator/unified-saga-patterns.adoc#usip-pattern-3-two-stage-lazy-dispatch[USIP Pattern 3: Two-Stage Lazy Broker Dispatch with Commit Barrier]** (`.asAsync().invoker(...)`). Pattern 3 commits the `PAUSED` state to the Event Store *first* before releasing the network message, eliminating the race condition entirely. Read the complete risk analysis in xref:implementations:stacksaga-sync/orchestrator/unified-saga-patterns.adoc#the-critical-problem-fast-callback-outbox-race-condition[The Critical Problem: Fast-Callback & Outbox Race Condition].
+**When you must NOT use Pattern 2:** If you are dispatching messages over Apache Kafka, RabbitMQ, or invoking sub-millisecond fire-and-forget APIs where callbacks can return immediately, you must instead use **xref:ROOT:unified-saga-patterns.adoc#usip-pattern-3-two-stage-lazy-dispatch[USIP Pattern 3: Two-Stage Lazy Broker Dispatch with Commit Barrier]** (`.asAsync().invoker(...)`). Pattern 3 commits the `PAUSED` state to the Event Store *first* before releasing the network message, eliminating the race condition entirely. Read the complete risk analysis in xref:ROOT:unified-saga-patterns.adoc#the-critical-problem-fast-callback-outbox-race-condition[The Critical Problem: Fast-Callback & Outbox Race Condition].
 ====
 
 * **Step 4 (`FinalizeOrderExecutor`): `CommandExecutor` with Resumed Continuous STP**
 ** *Why Command?* Fulfilling an order and updating local order tables changes state. If fulfillment fails, or if the payment gateway returned a declined status in `ResumeContext`, `FinalizeOrderExecutor` throws a xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#exceptions[`NonRetryableExecutorException`], initiating reverse compensation across `InitiatePaymentExecutor` and `ReserveOrderExecutor`.
-** *Why Resumed Continuous STP (`.noPause().complete()`)?* Once awakened by the webhook, final order confirmation is a fully automated internal operation that runs straight-through to terminal completion (`.complete()`), fulfilling xref:implementations:stacksaga-sync/orchestrator/unified-saga-patterns.adoc#usnp-1-2-terminal-completion[USNP Pattern 1.2: Terminal Saga Completion].
+** *Why Resumed Continuous STP (`.noPause().complete()`)?* Once awakened by the webhook, final order confirmation is a fully automated internal operation that runs straight-through to terminal completion (`.complete()`), fulfilling xref:ROOT:unified-saga-patterns.adoc#usnp-1-2-terminal-completion[USNP Pattern 1.2: Terminal Saga Completion].
 
 We build this up across three progressive stages:
 
@@ -302,7 +302,7 @@ Notice how it reads `currentDomainEntityState.getUsername()` and enriches the ag
 .Pattern Rationale: QueryExecutor + Continuous STP (USIP Pattern 1)
 ====
 * **Executor Type**: Implements xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#query-executors[`QueryExecutor<OrderDomainEntity>`] because querying user status produces no durable side-effects. If a downstream step fails, the SEC's reverse autopilot automatically bypasses this query, eliminating redundant rollback calls.
-* **Navigation**: Uses `.asSync().noPause().toNextExecutor(...)` (xref:implementations:stacksaga-sync/orchestrator/unified-saga-patterns.adoc#usip-pattern-1-direct-synchronous[USIP Pattern 1]) because user validation completes in milliseconds without external delays.
+* **Navigation**: Uses `.asSync().noPause().toNextExecutor(...)` (xref:ROOT:unified-saga-patterns.adoc#usip-pattern-1-direct-synchronous[USIP Pattern 1]) because user validation completes in milliseconds without external delays.
 ====
 
 [source,java]
@@ -358,7 +358,7 @@ Reserves product inventory in the warehouse service. It implements `CommandExecu
 .Pattern Rationale: CommandExecutor + Continuous STP (USIP Pattern 1 & USNP Pattern 2.1)
 ====
 * **Executor Type**: Implements xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#command-executors[`CommandExecutor<OrderDomainEntity>`] because reserving stock modifies warehouse inventory state. The corresponding `doRevert()` undoes this operation by reading the historical `reservationId` from `finalDomainEntityState`.
-* **Reverse Routing**: In `doRevert()`, calling `.resumeToNextDefaultExecutor()` activates xref:implementations:stacksaga-sync/orchestrator/unified-saga-patterns.adoc#usnp-2-1-revert-to-core[USNP Pattern 2.1: Reverse Autopilot], which automatically unwinds backward to the preceding command step without hardcoded reverse paths.
+* **Reverse Routing**: In `doRevert()`, calling `.resumeToNextDefaultExecutor()` activates xref:ROOT:unified-saga-patterns.adoc#usnp-2-1-revert-to-core[USNP Pattern 2.1: Reverse Autopilot], which automatically unwinds backward to the preceding command step without hardcoded reverse paths.
 ====
 
 [source,java]
@@ -448,8 +448,8 @@ Initiates an asynchronous payment session with an external payment gateway (e.g.
 ====
 * **Executor Type**: Implements `CommandExecutor<OrderDomainEntity>` with `.pauseUntilResume(Duration.ofMinutes(15))` to release 100% of CPU worker threads and database connections while the customer is redirected to complete payment.
 * **Correlation Key**: `stepManager.getResumeKey()` generates the unique correlation token passed to the payment gateway. The gateway must echo this token in its webhook callback.
-* **The Fast-Callback Race Condition Risk**: USIP Pattern 2 performs the network call *before* committing the `PAUSED` state to MySQL. If downstream replies could arrive in sub-milliseconds (such as in Kafka event-driven architectures), the callback might arrive before the database write finishes, causing the callback to be rejected. For human redirects and payment gateways, this is safe because user actions take seconds to minutes. For high-speed messaging, always use xref:implementations:stacksaga-sync/orchestrator/unified-saga-patterns.adoc#usip-pattern-3-two-stage-lazy-dispatch[USIP Pattern 3: Two-Stage Lazy Broker Dispatch with Commit Barrier].
-* **Deep Dive**: Read the complete risk analysis in xref:implementations:stacksaga-sync/orchestrator/unified-saga-patterns.adoc#the-critical-problem-fast-callback-outbox-race-condition[The Critical Problem: Fast-Callback & Outbox Race Condition].
+* **The Fast-Callback Race Condition Risk**: USIP Pattern 2 performs the network call *before* committing the `PAUSED` state to MySQL. If downstream replies could arrive in sub-milliseconds (such as in Kafka event-driven architectures), the callback might arrive before the database write finishes, causing the callback to be rejected. For human redirects and payment gateways, this is safe because user actions take seconds to minutes. For high-speed messaging, always use xref:ROOT:unified-saga-patterns.adoc#usip-pattern-3-two-stage-lazy-dispatch[USIP Pattern 3: Two-Stage Lazy Broker Dispatch with Commit Barrier].
+* **Deep Dive**: Read the complete risk analysis in xref:ROOT:unified-saga-patterns.adoc#the-critical-problem-fast-callback-outbox-race-condition[The Critical Problem: Fast-Callback & Outbox Race Condition].
 ====
 
 [source,java]
@@ -540,7 +540,7 @@ The SEC restores the `OrderDomainEntity` snapshot, injects callback payload data
 ====
 * **Decoupled Payloads**: Callback parameters are injected into `ResumeContext` rather than directly mutating the domain aggregate in the REST controller. This preserves domain encapsulation and prevents race conditions (see xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc#resume-context-contract[ResumeContext Contract]).
 * **Failure Pivot**: If payment failed, throwing xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#exceptions[`NonRetryableExecutorException`] immediately halts forward progression and triggers reverse compensation.
-* **Completion**: If successful, calling `.complete()` concludes the saga with status `PROCESS_COMPLETED` (xref:implementations:stacksaga-sync/orchestrator/unified-saga-patterns.adoc#usnp-1-2-terminal-completion[USNP Pattern 1.2: Terminal Saga Completion]).
+* **Completion**: If successful, calling `.complete()` concludes the saga with status `PROCESS_COMPLETED` (xref:ROOT:unified-saga-patterns.adoc#usnp-1-2-terminal-completion[USNP Pattern 1.2: Terminal Saga Completion]).
 ====
 
 [source,java]
@@ -946,7 +946,7 @@ curl -X POST http://localhost:8080/api/v1/order/callback/payment \
 ----
 
 `FinalizeOrderExecutor` throws xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#exceptions[`NonRetryableExecutorException`].
-The SEC halts forward progress and activates **Deterministic Reverse Autopilot** (xref:implementations:stacksaga-sync/orchestrator/unified-saga-patterns.adoc#usnp-2-1-revert-to-core[USNP Pattern 2.1]):
+The SEC halts forward progress and activates **Deterministic Reverse Autopilot** (xref:ROOT:unified-saga-patterns.adoc#usnp-2-1-revert-to-core[USNP Pattern 2.1]):
 
 1. `FinalizeOrderExecutor.doRevert()` marks the order canceled (`ORDER_FINALIZATION_REVERTED`).
 2. `InitiatePaymentExecutor.doRevert()` reads `payment_session_id` from historical snapshot and voids it (`PAYMENT_SESSION_VOIDED`).
@@ -1174,11 +1174,11 @@ This quick example covered the essential mechanics of building a mixed-style sag
 
 | *Integration Patterns (USIP)*
 | Master the three core integration modes: Direct Synchronous (Pattern 1), Correlated Park-and-Resume (Pattern 2), and Two-Stage Broker Dispatch with Commit Barrier (Pattern 3).
-| xref:implementations:stacksaga-sync/orchestrator/unified-saga-patterns.adoc#usip-overview[Unified Saga Integration Patterns (USIP)]
+| xref:ROOT:unified-saga-patterns.adoc#usip-overview[Unified Saga Integration Patterns (USIP)]
 
 | *Navigation Patterns (USNP)*
 | Dynamic runtime branching, failure pivots, Pre/Post-Executors, and 3-Phase Compensation unrolling.
-| xref:implementations:stacksaga-sync/orchestrator/unified-saga-patterns.adoc#usnp-overview[Unified Saga Navigation Patterns (USNP)]
+| xref:ROOT:unified-saga-patterns.adoc#usnp-overview[Unified Saga Navigation Patterns (USNP)]
 
 | *Executor Architecture*
 | Detailed specifications for `CommandExecutor`, `QueryExecutor`, `ReactiveCommandExecutor`, and method parameter contracts.

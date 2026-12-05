@@ -3,6 +3,7 @@
 :keywords: stacksaga, usip, usnp, saga patterns, saga orchestration, orchestration engine, execution patterns, navigation patterns, process step manager, revert step manager, pre step manager, post step manager, pre executor, post executor, two-stage async, commit barrier, pausable lrt, continuous lrt, event sourcing, command executor, query executor
 :description: Architectural guide and pattern catalog of the Unified Saga Model (USM) for Saga Orchestration Engines -- explaining the two core pillars: Unified Saga Integration Patterns (USIP) and Unified Saga Navigation Patterns (USNP).
 :page-priority: 0.8
+:page-aliases: implementations:stacksaga-sync/orchestrator/unified-saga-patterns.adoc
 
 [abstract]
 In microservice architectures, business transactions often span multiple services, databases, and external APIs.
@@ -64,8 +65,8 @@ StackSaga uses an **Embedded Domain-Centric Orchestrator**:
 
 * The orchestrator engine runs directly inside the microservice that owns the business process (for example, the `Order Service` runs the order placement saga).
 * The **Saga Execution Coordinator (`SEC`)** runs in-process as part of your standard Spring Boot application (see xref:implementations:stacksaga-sync/index.adoc#SEC[Saga Execution Coordinator (SEC)]).
-* Execution steps are governed by strongly-typed Command and Query Executors (see the xref:stacksaga-sync/orchestrator/executor_architecture.adoc[Saga Executor Component Reference]), operating over a persistent xref:stacksaga-sync/orchestrator/domain-entity.adoc[Domain Entity (DE)] state aggregate.
-* Controllers, listeners, and batch jobs initiate and resume transactions using the Spring-managed xref:stacksaga-sync/orchestrator/stacksaga_template.adoc[SagaTemplate] bean.
+* Execution steps are governed by strongly-typed Command and Query Executors (see the xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc[Saga Executor Component Reference]), operating over a persistent xref:implementations:stacksaga-sync/orchestrator/domain-entity.adoc[Domain Entity (DE)] state aggregate.
+* Controllers, listeners, and batch jobs initiate and resume transactions using the Spring-managed xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc[SagaTemplate] bean.
 * Other microservices (like payment, inventory, and notifications) remain simple utility services.
 They do not need to install StackSaga or know anything about the orchestrator.
 
@@ -232,7 +233,7 @@ Use Pattern 1: send the message inside `doProcess()`, wait for the broker acknow
 Return `.asSync().noPause().toNextExecutor(...)` afterwards.
 A crash before the commit re-publishes the message, so put the `idempotencyKey` in the message and deduplicate in the consumer (at-least-once, effectively-once).
 
-Keep the publish in its own executor, separate from any database write: that split is why a StackSaga application needs no Transactional Outbox (see xref:stacksaga-sync/orchestrator/executor_architecture.adoc#outbox-pattern-eliminated[Why StackSaga Eliminates the Transactional Outbox Pattern]).
+Keep the publish in its own executor, separate from any database write: that split is why a StackSaga application needs no Transactional Outbox (see xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#outbox-pattern-eliminated[Why StackSaga Eliminates the Transactional Outbox Pattern]).
 ====
 
 ==== Advantages of Pattern 1
@@ -447,7 +448,7 @@ Below are three common real-world examples:
 [TIP]
 .Deep Dive into Saga Resumption & Context Injection
 ====
-For a comprehensive guide on `SagaTemplate` resumption methods, reactive vs. blocking resumption, JSON serialization, and the read-only `ResumeContext` contract, see xref:stacksaga-sync/orchestrator/stacksaga_template.adoc#resuming-paused-transactions-pausable-lrt[Resuming Paused Transactions via SagaTemplate].
+For a comprehensive guide on `SagaTemplate` resumption methods, reactive vs. blocking resumption, JSON serialization, and the read-only `ResumeContext` contract, see xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc#resuming-paused-transactions-pausable-lrt[Resuming Paused Transactions via SagaTemplate].
 ====
 
 ===== Example 2.A: Awakening via an HTTP Webhook Endpoint
@@ -496,7 +497,7 @@ public class PaymentKafkaResponseListener {
 }
 ----
 
-TIP: `execute()` returns once the resumption is accepted. To make the listener wait until the resumed run has ended, so that the number of resumed transactions running at once stays bounded, use `fireAndWait().execute()`. See xref:stacksaga-sync/orchestrator/stacksaga_template.adoc#fire-and-wait[Waiting for the Run: `fireAndWait`].
+TIP: `execute()` returns once the resumption is accepted. To make the listener wait until the resumed run has ended, so that the number of resumed transactions running at once stays bounded, use `fireAndWait().execute()`. See xref:implementations:stacksaga-sync/orchestrator/stacksaga_template.adoc#fire-and-wait[Waiting for the Run: `fireAndWait`].
 
 ===== Example 2.C: Awakening via a User Action (Manual Manager Approval Endpoint)
 
@@ -648,7 +649,7 @@ The recovery latency is bounded by the *crash retention* (`defaultRestoreOnCrash
 Immediate retries are the developer's responsibility and happen in memory *inside* the lambda.
 Once those retries are exhausted, throw the exception type declared in `.invoker(lambda, duration, ExceptionType.class)`: the engine then records the attempt as a transient failure, keeps the transaction parked (`is_paused = 1`), temporarily clears the active `resume_key` in the Event Store (so no phantom callback can be accepted), sets `target_retention_end_time` to the retry duration, and the Retry Subsystem re-invokes the step asynchronously after the given duration has elapsed.
 Any exception that is *not* of the declared type is treated as a `NonRetryableExecutorException` and starts compensation.
-If that happens on a re-invocation, the step's own `doRevert()` runs first, because the earlier dispatch may already have been applied (see xref:stacksaga-sync/orchestrator/executor_architecture.adoc#non_retryable_after_retry[Compensating the Failing Step]).
+If that happens on a re-invocation, the step's own `doRevert()` runs first, because the earlier dispatch may already have been applied (see xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#non_retryable_after_retry[Compensating the Failing Step]).
 * **Await the Broker Acknowledgement**: In the imperative `invoker(...)`, `kafkaTemplate.send(...)` returns a future.
 Wait for it (for example `.get()` or `.join()`) and rethrow a failure as the declared exception type; otherwise a failed send never reaches the lambda and the step stays parked until the wait-state expires.
 * **Duplicates Are Possible, So Forward the `idempotencyKey`**: A re-executed step gets a new Tryout UID and therefore a new `resumeKey`.
@@ -1200,7 +1201,7 @@ if (availableStock < requestedQuantity) {
 
 NOTE: If the failing executor had already been re-executed after a transient failure, an earlier attempt may have been applied by the remote service.
 If the exception is built with `compensateThisStep(true)`, the failing executor's own `doRevert()` runs first, before the reverse unwinding continues.
-See xref:stacksaga-sync/orchestrator/executor_architecture.adoc#non_retryable_after_retry[Compensating the Failing Step].
+See xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#non_retryable_after_retry[Compensating the Failing Step].
 
 '''
 
@@ -1226,7 +1227,7 @@ Instead, StackSaga handles rollback automatically via **Deterministic Reverse Au
 
 The step that failed is normally not part of this chain.
 The exception is a step that failed non-retryably *after being re-executed* with `compensateThisStep(true)`: its own `doRevert()` is the first compensation, because an earlier attempt may have been applied.
-See xref:stacksaga-sync/orchestrator/executor_architecture.adoc#non_retryable_after_retry[Compensating the Failing Step].
+See xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#non_retryable_after_retry[Compensating the Failing Step].
 ====
 
 [IMPORTANT]
@@ -1434,7 +1435,7 @@ public class FetchRefundTokenPreExecutor implements PreExecutor<OrderDomainEntit
 }
 ----
 
-NOTE: For full specifications on pre-revert hook ordering and configuration, see xref:stacksaga-sync/orchestrator/executor_architecture.adoc#pre-executors[PreExecutor in Executor Architecture].
+NOTE: For full specifications on pre-revert hook ordering and configuration, see xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#pre-executors[PreExecutor in Executor Architecture].
 
 *Pausable Pre-Rollback*:
 If preparation requires waiting for supervisor approval or an asynchronous token grant, the pre-executor can pause:
@@ -1531,7 +1532,7 @@ public class SendCancelEmailPostExecutor implements PostExecutor<OrderDomainEnti
 }
 ----
 
-NOTE: For full specifications on post-revert hook ordering and configuration, see xref:stacksaga-sync/orchestrator/executor_architecture.adoc#post-executors[PostExecutor in Executor Architecture].
+NOTE: For full specifications on post-revert hook ordering and configuration, see xref:implementations:stacksaga-sync/orchestrator/executor_architecture.adoc#post-executors[PostExecutor in Executor Architecture].
 
 '''
 
