@@ -497,7 +497,7 @@ docker compose -f docker-compose.scalable.yml up -d --scale coordinator-slave=5
 ===== 动态分区再平衡机制：
 1. 每个新增的 Slave 容器启动后，自动通过 RSocket 连接至 `coordinator-master:7777`。
 2. Master 将新 Slave 注册至在线成员拓扑表中。
-3. 在下一个 **30 秒时间边界**，Master 重新计算令牌范围，将 Murmur3 $2^{64}$ 全局哈希空间均匀划分为 `N` 份互不重叠的分区扇区。
+3. 在下一个 **30 秒时间边界**，Master 重新计算令牌范围，将 Murmur3 $2^{64}$ 全局哈希空间均匀划分为 `N` 份连续且互不重叠的分区扇区（若存在余数 `r = 2^{64} mod N`，则前 `r` 个扇区各多分配 `1` 个令牌，使各分区大小最多相差 `1` 个令牌）。
 4. Master 将新分区广播给所有 `N` 个 Slave 节点，生效时间为未来的 1 分钟窗口 (T+1 至 T+2)。
 5. 打开 `\http://localhost:8080/` 即可直接查看新增的 Slave 及其重新平衡后的令牌范围。
 

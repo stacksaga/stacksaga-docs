@@ -169,6 +169,8 @@ image::stacksaga-diagram-token-ring-partitioning-for-transaction-retrying.svg[]
 | Retry-Coordinator-Slave Node 3 | `3,074,457,345,618,258,603` | `9,223,372,036,854,775,807`
 |===
 
+NOTE: 当令牌总数（第一级为 `2^64`，第二级为 Slave 分配到的切片大小）无法被节点数 `N` 整除时，余数 `r = totalTokens mod N` 会按顺序每次 `1` 个令牌均摊给前 `r` 个节点（各分配 `floor(totalTokens / N) + 1` 个令牌），其余 `N - r` 个节点各分配 `floor(totalTokens / N)` 个令牌。在上面的 3 个 Slave 示例中（`2^64 = 3 × 6,148,914,691,236,517,205 + 1`），Slave Node 1 获得这 1 个余数令牌（共 `6,148,914,691,236,517,206` 个），而 Node 2 和 Node 3 各获得 `6,148,914,691,236,517,205` 个，从而保证所有分区连续、互不重叠且大小差异最多为 `1` 个令牌。
+
 NOTE: 每当已注册的 Retry-Coordinator-Slave 数量发生变动时，分区边界将在下一个 30 秒发布周期由系统自动重新计算。
 
 ==== Retry-Coordinator-Slave → Orchestrator 示例 (Slave Node 1 下挂 2 个 Orchestrator)

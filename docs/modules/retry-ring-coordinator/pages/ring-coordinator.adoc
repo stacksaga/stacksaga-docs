@@ -510,7 +510,7 @@ docker compose -f docker-compose.scalable.yml up -d --scale coordinator-slave=5
 ===== How Dynamic Partitioning Works:
 1. Each new Slave container boots up and connects to `coordinator-master:7777` over RSocket.
 2. The Master registers the Slave in its active membership registry.
-3. At the next **30-second boundary**, the Master recalculates token partition boundaries, dividing the Murmur3 64-bit token universe into `N` equal non-overlapping slices.
+3. At the next **30-second boundary**, the Master recalculates token partition boundaries, dividing the Murmur3 64-bit token universe into `N` contiguous, non-overlapping slices (distributing any remainder tokens `r = 2^64 mod N` one each to the first `r` slices so partition sizes differ by at most `1` token).
 4. The Master broadcasts the updated ranges to all `N` Slaves for the upcoming 1-minute window (T+1 to T+2).
 5. Visiting `\http://localhost:8080/` instantly reflects the new Slaves and their rebalanced token ranges on the dashboard.
 
