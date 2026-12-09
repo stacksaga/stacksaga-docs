@@ -1,5 +1,5 @@
-:description: Domain Entity and Event Sourcing specifications for stacksaga-orchestrator — creating custom DomainEntity classes, key generation, idempotency, and mapper customization.
-:keywords: StackSaga, DomainEntity, SagaDomainEntity, event sourcing, key generation, idempotency, saga domain identifier
+:description: Domain Entity and Event Sourcing specifications for stacksaga-orchestrator — creating custom DomainEntity classes, field-level encryption, key generation, idempotency, and mapper customization.
+:keywords: StackSaga, DomainEntity, SagaDomainEntity, event sourcing, field-level encryption, JsonIgnore, key generation, idempotency, saga domain identifier
 :domain-entity-scan-prop: stacksaga.domain-entity-scan
 :template-class: SagaTemplate
 :page-priority: 0.7
@@ -333,48 +333,19 @@ They do not need to be within the application's component scan package. Instead,
 ====
 
 [[securing_sensitive_data]]
-=== Securing Sensitive Data & Trace-Window Protection (Data Masking)
+=== Securing Sensitive Data with Field-Level Encryption
 
 // TODO [WP-B10] When engine-side encryption ships, document it here: what is encrypted (domain entity, revert hint
 //  store, resume context), how the key is supplied and rotated, and that the trace connector decrypts in-service.
-//  Keep the masking techniques below as the way to keep data out of the record altogether, and link to
-//  executor_architecture.adoc#keeping-step-data-locally for keeping data in the service's own database.
 
-Because the `DomainEntity` represents the complete state of a transaction, it is serialized and committed to the Event Store at every atomic span snapshot.
-These serialized snapshots are retrieved and displayed directly on the **Trace-Window dashboard** (`/execution/binary`) for forensic analysis, debugging, and observability.
+Because the `DomainEntity` represents the complete state of a transaction, StackSaga serializes it via Jackson (`JsonMapper`) at transaction initiation and after every atomic span, storing immutable snapshots in the Event Store.
+Those persisted snapshots are also retrieved and displayed on the **Trace-Window dashboard** (`/stacksaga/api/v1/transaction/execution/binary`) for debugging and observability.
 
-When transactions process sensitive business data—such as passwords, authentication tokens, API keys, credit card numbers, or Personally Identifiable Information (PII)—developers must ensure that sensitive values are protected and not exposed in plain text within the Event Store or on the Trace-Window dashboard.
+When transactions must carry sensitive data across spans—such as passwords, authentication tokens, API keys, or Personally Identifiable Information (PII)—use **field-level encryption** so StackSaga and the Event Store only ever handle ciphertext:
 
-Since the `DomainEntity` is a standard Java object serialized via Jackson, you can leverage Jackson annotations and custom getter/setter encapsulation to secure sensitive properties:
-
-==== 1. Masking Sensitive Fields with Jackson Annotations (`@JsonIgnore`)
-
-If a field is only needed at runtime in memory and should **never** be persisted to the Event Store or shown in the Trace-Window:
-
-* Annotate the getter method or field with `@JsonIgnore`.
-* Jackson will exclude this property from the serialized JSON payload.
-
-[source,java]
-----
-import com.fasterxml.jackson.annotation.JsonIgnore;
-import com.fasterxml.jackson.annotation.JsonProperty;
-
-public class OrderDomainEntity extends DomainEntity {
-
-    @JsonProperty("card_last_four")
-    private String cardLastFour;
-
-    // Ephemeral in-memory CVV: Never serialized or persisted to the Event Store
-    @JsonIgnore
-    private String cvv;
-
-    // ...
-}
-----
-
-==== 2. Encrypted / Obfuscated Storage with Plain-Text Business Accessors
-
-When sensitive data **must** be retained across saga spans (so subsequent executors can use it), store the data in an encrypted, hashed, or encoded form in the persisted property, while providing a `@JsonIgnore`-annotated helper method for your executors to decrypt or decode the actual value in memory:
+* **Store ciphertext in the field:** Populate the persisted field with the encrypted value before starting the saga (or inside a `@JsonIgnore`-annotated helper setter).
+* **Let the default getter and setter pass ciphertext:** Jackson uses the standard getter and setter during Event Store serialization, internal pre-step cloning (`DomainEntity.clone(...)`), retries, pauses, crash recovery, and compensation (`doRevert()`). Because the field holds ciphertext, StackSaga and Trace-Window only ever see encrypted payloads.
+* **Decrypt only through a `@JsonIgnore` custom accessor:** Provide a separate accessor method annotated with `@JsonIgnore` so Jackson excludes it from JSON serialization, and executors call it only when the plain-text value is needed in memory.
 
 [source,java]
 ----
@@ -386,44 +357,64 @@ import org.stacksaga.api.DomainEntity;
 
 @SagaDomainEntity(
         version = @SagaDomainEntityVersion(major = 1, minor = 0, patch = 0),
-        name = "OrderDomainEntity"
+        name = "UserOnboardingDomainEntity"
 )
-public class OrderDomainEntity extends DomainEntity {
+public class UserOnboardingDomainEntity extends DomainEntity {
 
-    // Serialized & stored in Event Store (safe for Trace-Window dashboard)
-    @JsonProperty("token")
-    private String encodedToken;
+    // Always stores the encrypted ciphertext (persisted to Event Store & shown as ciphertext in Trace-Window)
+    @JsonProperty("password")
+    private String password;
 
-    public OrderDomainEntity() {
-        super(OrderDomainEntity.class);
+    protected UserOnboardingDomainEntity() {
+        super(UserOnboardingDomainEntity.class);
+    }
+
+    // Default getter used by Jackson JsonMapper during serialization: returns ciphertext
+    public String getPassword() {
+        return this.password;
+    }
+
+    // Default setter used by Jackson JsonMapper during deserialization: restores ciphertext
+    public void setPassword(String encryptedPassword) {
+        this.password = encryptedPassword;
     }
 
     /**
-     * Business methods / executors call this method to retrieve the real decrypted data.
-     * Annotated with @JsonIgnore so Jackson does not serialize it into the Event Store or Trace-Window.
+     * Custom business accessor for executors to obtain the decrypted value in memory.
+     * Annotated with @JsonIgnore so Jackson never serializes the plain-text value.
      */
     @JsonIgnore
-    public String getTokenAsString() {
-        return decodeOrDecrypt(this.encodedToken);
+    public String getDecryptedPassword(CryptoService cryptoService) {
+        return cryptoService.decrypt(this.password);
     }
 
-    public String getEncodedToken() {
-        return this.encodedToken;
-    }
-
-    public void setEncodedToken(String encodedToken) {
-        this.encodedToken = encodedToken;
+    /**
+     * Helper setter used by application callers or executors to encrypt plain text before storing it in the field.
+     */
+    @JsonIgnore
+    public void assignPassword(String rawPassword, CryptoService cryptoService) {
+        this.password = cryptoService.encrypt(rawPassword);
     }
 }
 ----
 
 [TIP]
 ====
-**Trace-Window Security Best Practice**:
-By storing only masked or encrypted values (e.g., `encodedToken`, `maskedPan`) in `@JsonProperty` fields and exposing decrypted values solely through `@JsonIgnore` accessor methods:
+If you prefer transparent encryption at the JSON serialization boundary without wrapping fields inside the entity class, you can register custom Jackson `ValueSerializer` and `ValueDeserializer` modules through xref:#custom_mapper_provider_for_domain_entity[Custom Mapper Provider for Domain-Entity].
+====
 
-* The transaction state remains fully persistent and recoverable across nodes and retries.
-* The Trace-Window dashboard safely renders non-sensitive or masked payloads to developers and auditors without leaking confidential customer credentials or PII.
+[WARNING]
+====
+* **Do not encrypt inside the default getter:** StackSaga clones the `DomainEntity` via `JsonMapper.convertValue(...)` before every step and serializes snapshots at each span boundary. Encrypting on the fly inside `getPassword()` would double-encrypt ciphertext across steps. Always store the already-encrypted value in the field and keep `getPassword()` / `setPassword(...)` pass-through.
+* **Always annotate JavaBean-style decryption getters with `@JsonIgnore`:** Any zero-argument `get*()` method without `@JsonIgnore` is treated by Jackson as a JSON property and serialized in plain text into the Event Store.
+* **Do not put `@JsonIgnore` directly on fields needed across steps:** `@JsonIgnore` fields are omitted from Event Store snapshots and from pre-step clones, causing them to become `null` on retries, pauses (`pauseUntilResume`), crash recovery, and `doRevert()`.
+====
+
+[IMPORTANT]
+====
+* **Keep sensitive data out of the Event Store altogether:** If sensitive step data does not need to be carried in the Event Store, store it in your service's own database and keep only an opaque reference ID in the `DomainEntity`. See xref:orchestrator/executor_architecture.adoc#keeping-step-data-locally[Keeping Step Data in Your Own Database].
+* **Protect other Event Store payloads:** Field-level encryption on `DomainEntity` does not automatically encrypt entries stored in `RevertHintStore`, `ResumeContext`, or exception logs (`errorLog` / `errorMetadata`). Encrypt sensitive tokens explicitly before adding them there, and avoid embedding secrets in thrown exception messages.
+* **Schema evolution caveat:** Because `DomainEntity` extends `UnknownPropertyArchive`, any legacy unencrypted property removed in a later entity version remains archived in `missing_properties` for historical in-flight transactions until those transactions terminate.
 ====
 // end::creating-custom-domain-entity[]
 
@@ -439,18 +430,25 @@ Furthermore, you can provide some additional configurations for the custom domai
 [[custom_mapper_provider_for_domain_entity]]
 === Custom Mapper Provider for Domain-Entity
 
-By default, stacksaga uses the default `ObjectMapper` that spring boot provides via `DefaultDomainEntityMapperProvider`.
-in case if you want to customize the `ObjectMapper` for your target domain-entity, you can create and provide a custom `objectMapper` object for the target Domain-Entity as a custom implementation of `AbstractDomainEntityMapperProvider`.
-It can be created any number of custom mapper providers for different domain-entities as needed as below.
+By default, StackSaga uses the Jackson 3 `JsonMapper` configured by `DefaultDomainEntityMapperProvider`.
+If you want to customize serialization for a specific domain entity (for example, registering custom Jackson `ValueSerializer` / `ValueDeserializer` modules), provide a custom `JsonMapper` by extending `AbstractDomainEntityMapperProvider`.
+You can define separate mapper providers for different domain entities as shown below.
 
 [source,java]
 ----
+import org.springframework.stereotype.Component;
+import org.stacksaga.annotation.SagaDomainEntity;
+import org.stacksaga.annotation.SagaDomainEntityVersion;
+import org.stacksaga.api.DomainEntity;
+import org.stacksaga.api.entity.AbstractDomainEntityMapperProvider;
+import tools.jackson.databind.json.JsonMapper;
+
 @Component //<1>
 public class OrderDomainEntityMapperProvider extends AbstractDomainEntityMapperProvider { //<2>
 
     @Override //<3>
-    protected ObjectMapper provide() {
-        return new ObjectMapper(); //<4>
+    protected JsonMapper provide() {
+        return JsonMapper.builder().build(); //<4>
     }
 }
 //-------------------------------------------------------------------------------
@@ -468,14 +466,14 @@ public class OrderDomainEntity extends DomainEntity {
 
 ----
 
-<1> *@Component*: Mark your custom object mapper implementation as a Spring bean.
-<2> Extend class by  `AbstractDomainEntityMapperProvider` abstract class. +
+<1> *@Component*: Mark your custom mapper provider implementation as a Spring bean.
+<2> Extend the `AbstractDomainEntityMapperProvider` abstract class. +
 +
-IMPORTANT: `provide()` method is invoked only once at the initialization phase of the framework to get the custom `ObjectMapper` object for the target domain-entity.
+IMPORTANT: The `provide()` method is invoked only once during framework initialization to obtain the `JsonMapper` instance for the target domain entity.
 
-<3> Override the method for providing the custom `ObjectMapper` object.
-<4> return the customized `ObjectMapper` object.
-<5> *mapper*: provide your custom domain entity mapper provider class in the DomainEntity class.
+<3> Override `provide()` to supply the custom `JsonMapper` instance.
+<4> Return the customized `JsonMapper` instance.
+<5> *mapper*: Reference your custom mapper provider class in `@SagaDomainEntity`.
 
 [[custom_key_generator_provider_for_domain_entity]]
 === Custom Key Generator Provider for Domain-Entity
