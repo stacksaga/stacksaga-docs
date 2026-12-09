@@ -574,7 +574,7 @@ CompletableFuture<TransactionRunResult> runFuture = this.sagaTemplate
 
 ==== `ResumeSpec<DE>` Methods
 
-* **`.put(String key, String value)`** / **`.putAll(Map<String, String> map)`** / **`.withContext(ResumeContext ctx)`**: Optional callback metadata passed to the resumed executor via xref:#resume-context-contract[`ResumeContext`].
+* **`.put(String key, String value)`** / **`.putSecured(String key, String encryptedValue)`** / **`.putAll(Map<String, String> map)`** / **`.withContext(ResumeContext ctx)`**: Optional callback metadata passed to the resumed executor via xref:#resume-context-contract[`ResumeContext`]. Use `.putSecured(...)` for caller-encrypted secrets or tokens (see xref:#securing-resume-context[Securing Protected Entries]).
 * **`.fireAndForget()`** *(returns `ResumeFireAndForgetSpec<DE>`)*:
 ** `.execute()` (`void`): Blocks until resumption is accepted.
 ** `.executeReactive()` (`Mono<Void>`): Non-blocking; completes when accepted.
@@ -674,6 +674,28 @@ public class ReactiveOrderCallbackController {
 * **Key-Value Store:** Implements `Map<String, String>` and `Serializable`. Inside an executor, read values safely via xref:orchestrator/executor_architecture.adoc#method-signatures[`context.resumeContext()`] (for example, `context.resumeContext().get("refundStatus").orElse("FAILED")`).
 * **Read-Only Inside Executors:** Once delivered to `doProcess` or `doRevert`, `ResumeContext` is immutable (`put`, `remove`, `clear` throw `UnsupportedOperationException`).
 * **Audited in Event Store:** Every callback payload is serialized and stored in the Event Store for traceability. See xref:index.adoc#resume-context-concept[Decoupling External Callback Payloads].
+
+[[securing-resume-context]]
+* **Securing Protected Entries (`putSecured` / `getSecured`):** When external webhooks or callbacks deliver sensitive tokens or secrets (for example, settlement secrets or authorization tokens), encrypt the value in your controller or listener first and call `.putSecured(key, encryptedValue)` on `sagaTemplate.resume(...)` (or directly on `ResumeContext`).
+** StackSaga persists protected entries under a reserved internal prefix (`__ss_sec:<key>`) in the Event Store, redacts them as `<key>=[PROTECTED]` in `ResumeContext.toString()` logs, and filters `__ss_sec:*` entries when rebuilding JSON payloads for the Trace-Window dashboard via `RevertHintStoreBinaryFilter`.
+** **Caller responsibility:** StackSaga does **not** encrypt the value passed to `putSecured(...)` — always encrypt sensitive values before passing them in. Inside your resumed executor, read and decrypt via `context.resumeContext().getSecured(key)` (or `get(key)` / `contains(key)`):
++
+[source,java]
+----
+// 1. In Webhook Controller / Kafka Listener (caller encrypts first):
+String cipherSecret = cryptoService.encrypt(dto.getSettlementSecret());
+this.sagaTemplate
+        .resume(dto.getResumeKey(), Duration.ofHours(1))
+        .put("refundStatus", dto.getRefundStatus())
+        .putSecured("settlementSecret", cipherSecret)
+        .fireAndForget()
+        .execute();
+
+// 2. Inside resumed doProcess(...) or doRevert(...):
+Optional<String> settlementSecret = context.resumeContext()
+        .getSecured("settlementSecret")
+        .map(cryptoService::decrypt);
+----
 
 [[pausable-lrt-timeout-reexecution]]
 === What Happens If No Callback Arrives (Timeout Re-Execution)

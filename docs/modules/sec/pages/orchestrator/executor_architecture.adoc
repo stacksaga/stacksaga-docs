@@ -304,6 +304,22 @@ Instead, use **Saga Flow Topology** (separate pausing and resumed steps) or insp
 3. **`revertHintStore()`**:
    * A persistent key-value store scoped across the entire compensation pipeline of the transaction.
    * Used to pass intermediate compensation tokens (such as refund session IDs, cancellation tracking numbers, or error details) between retries, pre-executors, and post-executors.
++
+[[securing-revert-hints]]
+   * **Protected hint entries (`putSecured` / `getSecured`):** When storing sensitive values (such as authorization tokens or secrets) in `RevertHintStore`, encrypt the value in your service first and call `context.revertHintStore().putSecured(key, encryptedValue)`. Retrieve it downstream with `context.revertHintStore().getSecured(key)` (or `get(key)` / `containsKey(key)`).
+   ** StackSaga persists protected entries under a reserved internal prefix (`__ss_sec:<key>`) in the Event Store and **filters them out when Trace-Window rebuilds the JSON payload** for `/stacksaga/api/v1/transaction/execution/binary`.
+   ** **Caller responsibility:** StackSaga does **not** encrypt the value passed to `putSecured(...)` — always encrypt sensitive values before passing them in. For example:
++
+[source,java]
+----
+String cipherToken = cryptoService.encrypt(rawToken);
+context.revertHintStore().putSecured("CANCELLATION_TOKEN", cipherToken);
+
+// Downstream in doRevert() / PostExecutor:
+Optional<String> rawToken = context.revertHintStore()
+        .getSecured("CANCELLATION_TOKEN")
+        .map(cryptoService::decrypt);
+----
 
 4. **`idempotencyKey()`**:
    * The retry-stable key of *this compensating execution*. Forward it with the undo call so that a retried compensation is applied only once.
@@ -742,6 +758,7 @@ Executes *before* the parent command's core `doRevert()`. Use `.toNextDefaultExe
 public class AcquireRefundTokenPreExecutor implements PreExecutor<OrderDomainEntity, PaymentCommandExecutor> {
 
     private final AuthServiceClient authClient;
+    private final CryptoService cryptoService;
 
     @Override
     public @NonNull PreStepManager<OrderDomainEntity, PaymentCommandExecutor> doRevert(
@@ -749,9 +766,9 @@ public class AcquireRefundTokenPreExecutor implements PreExecutor<OrderDomainEnt
             @NonNull PreStepManager<OrderDomainEntity, PaymentCommandExecutor> stepManager
     ) throws RetryableExecutorException {
 
-        // Acquire cancellation token and save to hint store for parent doRevert()
+        // Acquire cancellation token, encrypt it, and save as a protected hint (filtered on Trace-Window)
         String token = authClient.acquireCancellationScopeToken();
-        context.revertHintStore().put("CANCELLATION_TOKEN", token);
+        context.revertHintStore().putSecured("CANCELLATION_TOKEN", cryptoService.encrypt(token));
 
         // Hands control directly into PaymentCommandExecutor.doRevert()
         return stepManager
