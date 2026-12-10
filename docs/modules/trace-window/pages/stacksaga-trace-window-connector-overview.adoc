@@ -14,6 +14,8 @@ It exposes the internal `/stacksaga/*` REST management endpoints, enforces dual-
 * **Dual Stack Support:** Provides specialized, native connectors for both **Spring MVC** (Servlet stack) and **Spring WebFlux** (reactive stack).
 * **Dual Security Operating Modes:** Supports tokenless access for local development (`secure-api=false`) and dual-token validation with xref:stacksaga-trace-window.adoc#manage_operators[StackSaga Central RBAC] for production (`secure-api=true`).
 * **Port & SSL Isolation:** Allows running trace endpoints on a dedicated secondary port with custom TLS certificates via Spring Boot SSL bundles.
+* **Origin-Based CORS & Custom Domain Support:** Restricts browser access to `https://trace.stacksaga.org` by default and supports license-gated custom domains.
+* **Zero-Config Spring Security Integration:** Automatically configures a dedicated security rule for `/stacksaga/**` when Spring Security is present (with an opt-out toggle for manual configuration).
 * **Topological Agility:** Supports both xref:stacksaga-trace-window.adoc#direct_mode[Direct Mode] (`{host:port}/\{api-path\}`) and xref:stacksaga-trace-window.adoc#gateway_mode[Gateway Mode] (`{host:port}/\{service-name\}/\{api-path\}`) with automated CORS handling.
 
 '''
@@ -134,6 +136,21 @@ All connector properties are bound from the `stacksaga.trace-window` configurati
 | `boolean`
 | `true`
 | Whether to emit the `Access-Control-Allow-Private-Network: true` response header on CORS preflight and trace responses. Enables modern browsers (e.g. Chrome, Edge) running the public TraceWindow console (`https://trace.stacksaga.org`) to communicate with local or private-network microservices without triggering Private Network Access (PNA) blocks.
+
+| `stacksaga.trace-window.allowed-origins`
+| `List<String>`
+| `[]`
+| Additional allowed CORS origins for `/stacksaga/**`. `https://trace.stacksaga.org` is always included by default. Wildcards (`*`) and paths or trailing slashes are not permitted. Configuring any custom origin requires a valid `license-key`.
+
+| `stacksaga.trace-window.license-key`
+| `String`
+| _(none)_
+| StackSaga license key required when configuring custom `allowed-origins`. Obtain this from your StackSaga organization/project settings.
+
+| `stacksaga.trace-window.auto-configure-security`
+| `boolean`
+| `true`
+| Automatically registers a dedicated Spring Security filter chain scoped to `/stacksaga/**` when Spring Security is on the classpath. Set to `false` to manage `/stacksaga/**` in your own security configuration.
 |===
 
 [IMPORTANT]
@@ -233,6 +250,94 @@ stacksaga:
     access-token: ${STACKSAGA_ACCESS_TOKEN}
     connector-port: 8787
     connector-event-loop-threads: 2
+----
+
+=== 6. Custom CORS Domain with License Key
+
+For organizations self-hosting a custom TraceWindow domain:
+
+[source,yaml]
+----
+stacksaga:
+  trace-window:
+    enable-api: true
+    secure-api: true
+    access-token: ${STACKSAGA_ACCESS_TOKEN}
+    allowed-origins:
+      - https://trace.mycompany.com
+    license-key: ${STACKSAGA_LICENSE_KEY}
+----
+
+'''
+
+== CORS & Custom Domains
+
+The connector enforces strict `Origin`-based CORS protection across both Servlet and WebFlux runtimes:
+
+* **Community Edition (Default):** Only browser requests from `https://trace.stacksaga.org` are permitted.
+* **Licensed Custom Domains:** Configuring any additional origin in `stacksaga.trace-window.allowed-origins` requires a valid `stacksaga.trace-window.license-key` issued for your organization and project.
+* **Startup Validation:** Invalid origin formats (such as `*` wildcards, trailing slashes, or paths), or missing, expired, or unauthorized license keys and domains fail fast at application startup.
+* **Runtime Behavior:**
+** Allowed browser origins receive matching CORS headers (`Vary: Origin`).
+** Unauthorized browser origins are rejected with `403 Forbidden`.
+** Non-browser (server-to-server) requests without an `Origin` header omit CORS headers and proceed directly to token authentication.
+
+'''
+
+== Spring Security Integration
+
+=== Automatic Configuration (Default)
+
+When Spring Security is present on the classpath and `stacksaga.trace-window.enable-api=true`, the connector automatically registers a dedicated, higher-precedence filter chain scoped strictly to `/stacksaga` and `/stacksaga/**`.
+
+This prevents your application's authentication rules, CSRF protection, or global `.cors()` configuration from blocking TraceWindow requests before the connector validates them. Your application's other routes remain completely untouched.
+
+=== Manual Configuration (`auto-configure-security: false`)
+
+If your team prefers to manage all security filter chains explicitly, disable StackSaga's security auto-configuration:
+
+[source,yaml]
+----
+stacksaga:
+  trace-window:
+    enable-api: true
+    auto-configure-security: false
+----
+
+Then register a higher-precedence filter chain in your application that permits `/stacksaga/**` and disables Spring Security's CSRF and CORS handling for those endpoints so the connector handles CORS and token validation itself:
+
+==== Servlet (Spring MVC)
+
+[source,java]
+----
+@Bean
+@Order(Ordered.HIGHEST_PRECEDENCE + 10)
+SecurityFilterChain stackSagaSecurityFilterChain(HttpSecurity http) throws Exception {
+    return http
+            .securityMatcher("/stacksaga", "/stacksaga/**")
+            .csrf(AbstractHttpConfigurer::disable)
+            .cors(AbstractHttpConfigurer::disable)
+            .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
+            .build();
+}
+----
+
+==== WebFlux (Reactive)
+
+[source,java]
+----
+@Bean
+@Order(Ordered.HIGHEST_PRECEDENCE + 10)
+SecurityWebFilterChain stackSagaSecurityWebFilterChain(ServerHttpSecurity http) {
+    return http
+            .securityMatcher(ServerWebExchangeMatchers.pathMatchers("/stacksaga", "/stacksaga/**"))
+            .csrf(ServerHttpSecurity.CsrfSpec::disable)
+            .cors(ServerHttpSecurity.CorsSpec::disable)
+            .httpBasic(ServerHttpSecurity.HttpBasicSpec::disable)
+            .formLogin(ServerHttpSecurity.FormLoginSpec::disable)
+            .authorizeExchange(exchange -> exchange.anyExchange().permitAll())
+            .build();
+}
 ----
 
 '''
